@@ -1,0 +1,332 @@
+import json
+import logging
+import re
+import sqlite3
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+from app.models.chat import DocumentChatResponse
+
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+DOCUMENT_COLUMNS = "id, filename, byte_size, revision, created_at"
+GENERATED_FILENAME = re.compile(r"[a-f0-9]{32}\.(md|pdf|doc|docx)")
+logger = logging.getLogger(__name__)
+
+
+class RepositoryError(Exception):
+    def __init__(self, message: str, status_code: int = 404) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class ChatRepository:
+    def __init__(self, database: Path, uploads: Path) -> None:
+        self.database = database
+        self.uploads = uploads
+
+    @contextmanager
+    def connect(self, *, write: bool = False):
+        connection = sqlite3.connect(self.database, timeout=10)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield connection
+        finally:
+            connection.close()
+
+    def initialize(self) -> None:
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        with self.connect(write=True) as db:
+            # executescript tự kết thúc giao dịch đang mở, nên khai báo giao dịch cho DDL bên trong.
+            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.read_text(encoding="utf-8"))
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                # Chỉ thêm bảng và chỉ mục. Các hội thoại, tài liệu và tin nhắn cũ giữ nguyên ID.
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("memory_schema.sql").read_text(encoding="utf-8"))
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                db.execute("ALTER TABLE document_texts ADD COLUMN pages_json TEXT")
+                db.execute("ALTER TABLE messages ADD COLUMN read_documents_json TEXT NOT NULL DEFAULT '[]'")
+                db.execute("PRAGMA user_version = 2")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+                self.link_legacy_memory(db)
+            if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                # Lên lịch nhập kho cũ một lần, không suy ra từ danh sách file ở mỗi lần mở app.
+                db.execute("""CREATE TABLE memory_import_queue (
+                    document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE
+                )""")
+                db.execute("""INSERT INTO memory_import_queue
+                    SELECT d.id FROM documents d WHERE NOT EXISTS (
+                        SELECT 1 FROM memory_items m
+                        WHERE substr(m.processing_key, instr(m.processing_key, ':') + 1)
+                            = substr(d.processing_key, instr(d.processing_key, ':') + 1)
+                    )""")
+                db.execute("PRAGMA user_version = 4")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+                db.execute("ALTER TABLE document_texts ADD COLUMN report_json TEXT")
+                db.execute("ALTER TABLE memory_items ADD COLUMN review_reason TEXT")
+                db.execute("""UPDATE memory_items SET review_reason = 'PDF cũ chưa có kiểm tra theo trang. Hãy xử lý lại.'
+                    WHERE processing_key LIKE '%:.pdf:%' OR
+                          (processing_key IS NULL AND kind = 'document' AND lower(source) LIKE '%.pdf')""")
+                db.execute("DELETE FROM grounded_cache")
+                db.execute("DELETE FROM answer_cache")
+                db.execute("UPDATE memory_state SET revision = revision + 1 WHERE id = 1")
+                db.execute("PRAGMA user_version = 5")
+            stored = {row[0] for row in db.execute("SELECT storage_name FROM documents")}
+            # Thu hồi file chưa kịp gắn vào DB nếu tiến trình dừng giữa một lần ghi.
+            for path in self.uploads.iterdir():
+                if GENERATED_FILENAME.fullmatch(path.name) and path.name not in stored:
+                    self.remove_upload(path)
+
+    @staticmethod
+    def link_legacy_memory(db: sqlite3.Connection) -> None:
+        db.execute("ALTER TABLE memory_items ADD COLUMN processing_key TEXT REFERENCES document_texts(processing_key)")
+        db.execute("ALTER TABLE memory_chunks ADD COLUMN chunk_position INTEGER")
+        db.execute("CREATE INDEX memory_by_processing_key ON memory_items(processing_key)")
+        # Chỉ liên kết mục đang tồn tại. CSDL cũ không lưu dấu vết để phân biệt tệp chưa học và tệp đã quên.
+        for processed in db.execute("SELECT processing_key, chunks_json FROM document_texts"):
+            key = processed["processing_key"]
+            old_fingerprint = sha256(f"document:{key}".encode()).hexdigest()
+            item = db.execute("SELECT id FROM memory_items WHERE kind = 'document' AND fingerprint = ?",
+                              (old_fingerprint,)).fetchone()
+            if item is None:
+                continue
+            rows = db.execute("SELECT id, text FROM memory_chunks WHERE memory_id = ? ORDER BY id",
+                              (item["id"],)).fetchall()
+            if [row["text"] for row in rows] != [chunk["text"] for chunk in json.loads(processed["chunks_json"])]:
+                continue
+            identity = key.split(":", 1)[1]
+            fingerprint = sha256(f"document:{identity}".encode()).hexdigest()
+            if db.execute("SELECT 1 FROM memory_items WHERE fingerprint = ?", (fingerprint,)).fetchone():
+                continue
+            db.execute("UPDATE memory_items SET fingerprint = ?, processing_key = ? WHERE id = ?",
+                       (fingerprint, key, item["id"]))
+            db.executemany("UPDATE memory_chunks SET text = '', chunk_position = ? WHERE id = ?",
+                           [(position, row["id"]) for position, row in enumerate(rows)])
+        db.execute("PRAGMA user_version = 3")
+
+    def list_conversations(self) -> list[dict]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM conversations ORDER BY id DESC")]
+
+    def create_conversation(self, title: str) -> dict:
+        with self.connect(write=True) as db:
+            cursor = db.execute("INSERT INTO conversations (title) VALUES (?)", (title,))
+            return dict(self.require_conversation(db, cursor.lastrowid))
+
+    def get_conversation(self, conversation_id: int) -> dict:
+        with self.connect() as db:
+            conversation = dict(self.require_conversation(db, conversation_id))
+            attachments = {}
+            for attachment in db.execute(
+                """SELECT a.message_id, a.document_id, a.filename, a.byte_size
+                   FROM message_attachments a JOIN messages m ON m.id = a.message_id
+                   WHERE m.conversation_id = ? ORDER BY a.position""", (conversation_id,),
+            ):
+                item = dict(attachment)
+                attachments.setdefault(item.pop("message_id"), []).append(item)
+            rows = db.execute(
+                """SELECT id, role, content, sources_json, read_documents_json, created_at
+                   FROM messages WHERE conversation_id = ? ORDER BY id""",
+                (conversation_id,),
+            )
+            messages = []
+            for row in rows:
+                message = dict(row)
+                message["sources"] = json.loads(message.pop("sources_json"))
+                message["read_documents"] = json.loads(message.pop("read_documents_json"))
+                message["attachments"] = attachments.get(message["id"], [])
+                messages.append(message)
+            return {**conversation, "messages": messages}
+
+    def rename_conversation(self, conversation_id: int, title: str) -> dict:
+        with self.connect(write=True) as db:
+            self.require_conversation(db, conversation_id)
+            db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
+            return dict(self.require_conversation(db, conversation_id))
+
+    def delete_conversation(self, conversation_id: int) -> None:
+        with self.connect(write=True) as db:
+            self.require_conversation(db, conversation_id)
+            db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+
+    def select_document(self, conversation_id: int, document_id: int | None) -> dict:
+        with self.connect(write=True) as db:
+            self.require_conversation(db, conversation_id)
+            if document_id is not None:
+                self.require_document(db, document_id)
+            db.execute("UPDATE conversations SET document_id = ? WHERE id = ?", (document_id, conversation_id))
+            return dict(self.require_conversation(db, conversation_id))
+
+    def get_chat_context(self, conversation_id: int) -> sqlite3.Row:
+        with self.connect() as db:
+            return self.require_conversation(db, conversation_id, with_document=True)
+
+    def get_cached_answer(self, conversation_id: int, document_id: int, cache_key: str) -> str | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT response_json FROM answer_cache WHERE conversation_id = ? AND document_id = ? AND cache_key = ?",
+                (conversation_id, document_id, cache_key),
+            ).fetchone()
+            return row[0] if row is not None else None
+
+    def save_exchange(self, snapshot: sqlite3.Row, question: str, reply: DocumentChatResponse,
+                      cache_key: str | None) -> None:
+        conversation_id = snapshot["id"]
+        document_id = snapshot["document_id"]
+        sources = json.dumps([source.model_dump() for source in reply.sources], ensure_ascii=False)
+        with self.connect(write=True) as db:
+            current = self.require_conversation(db, conversation_id, with_document=True)
+            # Ollama chạy ngoài giao dịch. Kiểm tra lại tài liệu trước khi lưu kết quả trả về.
+            if (current["document_id"], current["revision"]) != (document_id, snapshot["revision"]):
+                raise RepositoryError("Tài liệu đã thay đổi trong lúc trả lời. Hãy gửi lại câu hỏi.", 409)
+
+            db.executemany(
+                """INSERT INTO messages (conversation_id, role, content, document_id, sources_json)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (conversation_id, "user", question, None, "[]"),
+                    (conversation_id, "assistant", reply.answer, document_id, sources),
+                ],
+            )
+            if cache_key and reply.sources:
+                db.execute(
+                    """INSERT OR IGNORE INTO answer_cache (conversation_id, document_id, cache_key, response_json)
+                       VALUES (?, ?, ?, ?)""",
+                    (conversation_id, document_id, cache_key, reply.model_dump_json()),
+                )
+
+    def list_documents(self) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT d.id, d.filename, d.byte_size, d.revision, d.created_at,
+                          (SELECT id FROM memory_items m
+                           WHERE substr(m.processing_key, instr(m.processing_key, ':') + 1)
+                               = substr(d.processing_key, instr(d.processing_key, ':') + 1)
+                           ORDER BY m.id LIMIT 1) AS memory_id
+                   FROM documents d ORDER BY d.id DESC"""
+            )
+            return [dict(row) for row in rows]
+
+    def get_processed_document(self, processing_key: str) -> sqlite3.Row | None:
+        with self.connect() as db:
+            return db.execute("SELECT * FROM document_texts WHERE processing_key = ?", (processing_key,)).fetchone()
+
+    def save_document(self, filename: str, extension: str, content: bytes, processed: dict,
+                      document_id: int | None = None, *, reuse: bool = False, needs_review: bool = False) -> dict:
+        storage_name = f"{uuid4().hex}{extension}"
+        path = self.uploads / storage_name
+        old_file = None
+        created_file = False
+        try:
+            with self.connect(write=True) as db:
+                # Dùng tên do máy chủ tạo và mở ở chế độ tạo mới để file upload không ghi đè file nào.
+                old = self.require_document(db, document_id) if document_id is not None else None
+                self.save_processed_document(db, processed)
+                if reuse and old is None:
+                    existing = db.execute(
+                        """SELECT d.* FROM documents d JOIN document_texts t USING(processing_key)
+                           WHERE t.content_sha256 = ? AND lower(d.storage_name) LIKE ? ORDER BY d.id""",
+                        (processed["content_sha256"], "%" + extension),
+                    )
+                    for item in existing:
+                        if not (self.uploads / item["storage_name"]).is_file():
+                            continue
+                        if not needs_review and item["processing_key"] != processed["processing_key"]:
+                            db.execute("UPDATE documents SET processing_key = ?, revision = revision + 1 WHERE id = ?",
+                                       (processed["processing_key"], item["id"]))
+                            db.execute("DELETE FROM answer_cache WHERE document_id = ?", (item["id"],))
+                            # Cache theo lượt có khóa chứa revision, nên các câu hỏi khác vẫn giữ được cache.
+                            self.delete_unused_text(db, item["processing_key"])
+                        if needs_review and item["processing_key"] != processed["processing_key"]:
+                            self.delete_unused_text(db, processed["processing_key"])
+                        return dict(db.execute(f"SELECT {DOCUMENT_COLUMNS}, processing_key FROM documents WHERE id = ?",
+                                               (item["id"],)).fetchone())
+                with path.open("xb") as file:
+                    created_file = True
+                    file.write(content)
+                if old is None:
+                    cursor = db.execute(
+                        "INSERT INTO documents (filename, storage_name, byte_size, processing_key) VALUES (?, ?, ?, ?)",
+                        (filename, storage_name, len(content), processed["processing_key"]),
+                    )
+                    document_id = cursor.lastrowid
+                else:
+                    db.execute(
+                        """UPDATE documents SET filename = ?, storage_name = ?, byte_size = ?,
+                           processing_key = ?, revision = revision + 1 WHERE id = ?""",
+                        (filename, storage_name, len(content), processed["processing_key"], document_id),
+                    )
+                    db.execute("DELETE FROM answer_cache WHERE document_id = ?", (document_id,))
+                    db.execute("DELETE FROM grounded_cache")
+                    self.delete_unused_text(db, old["processing_key"])
+                    old_file = self.uploads / old["storage_name"]
+                result = db.execute(f"SELECT {DOCUMENT_COLUMNS}, processing_key FROM documents WHERE id = ?",
+                                    (document_id,)).fetchone()
+        except Exception:
+            if created_file:
+                self.remove_upload(path)
+            raise
+
+        if old_file is not None:
+            self.remove_upload(old_file)
+        return dict(result)
+
+    @staticmethod
+    def save_processed_document(db, processed: dict, *, refresh: bool = False) -> None:
+        conflict = """DO UPDATE SET extracted_text = excluded.extracted_text, chunks_json = excluded.chunks_json,
+            pages_json = excluded.pages_json, report_json = excluded.report_json""" if refresh else "DO NOTHING"
+        db.execute(
+            f"""INSERT INTO document_texts
+                    (processing_key, content_sha256, extracted_text, chunks_json, pages_json, report_json)
+                VALUES (:processing_key, :content_sha256, :extracted_text, :chunks_json, :pages_json, :report_json)
+                ON CONFLICT(processing_key) {conflict}""", processed,
+        )
+
+    def delete_document(self, document_id: int) -> None:
+        with self.connect(write=True) as db:
+            document = self.require_document(db, document_id)
+            # Giữ lời thoại cũ, bỏ phần mở rộng trích dẫn và để khóa ngoại xóa cache, bỏ tài liệu đang chọn.
+            db.execute("UPDATE messages SET sources_json = '[]' WHERE document_id = ?", (document_id,))
+            db.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+            db.execute("DELETE FROM grounded_cache")
+            self.delete_unused_text(db, document["processing_key"])
+        self.remove_upload(self.uploads / document["storage_name"])
+
+    @staticmethod
+    def require_conversation(db: sqlite3.Connection, conversation_id: int, *, with_document: bool = False) -> sqlite3.Row:
+        query = "SELECT * FROM conversations WHERE id = ?"
+        if with_document:
+            query = """SELECT c.*, d.filename, d.revision, d.processing_key
+                       FROM conversations c LEFT JOIN documents d ON c.document_id = d.id WHERE c.id = ?"""
+        row = db.execute(query, (conversation_id,)).fetchone()
+        if row is None:
+            raise RepositoryError("Không tìm thấy cuộc trò chuyện.")
+        return row
+
+    @staticmethod
+    def require_document(db: sqlite3.Connection, document_id: int) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM documents WHERE id = ?", (document_id,)).fetchone()
+        if row is None:
+            raise RepositoryError("Không tìm thấy tài liệu.")
+        return row
+
+    @staticmethod
+    def delete_unused_text(db: sqlite3.Connection, processing_key: str) -> None:
+        db.execute(
+            """DELETE FROM document_texts WHERE processing_key = ?
+               AND NOT EXISTS (SELECT 1 FROM documents WHERE processing_key = ?)
+               AND NOT EXISTS (SELECT 1 FROM memory_items WHERE processing_key = ?)""",
+            (processing_key, processing_key, processing_key),
+        )
+
+    @staticmethod
+    def remove_upload(path: Path) -> None:
+        if GENERATED_FILENAME.fullmatch(path.name):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Chưa xóa được file gốc %s, sẽ thử lại khi khởi động.", path.name)

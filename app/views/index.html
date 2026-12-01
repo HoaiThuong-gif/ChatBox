@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chatbox</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/static/chat.css?v=__CSS_VERSION__">
+    <script src="/static/chat.js?v=__JS_VERSION__" defer></script>
+</head>
+<body>
+    <div class="workspace">
+        <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="Đóng thanh bên" hidden></button>
+        <aside id="sidebar" class="sidebar" aria-label="Điều hướng">
+            <div class="brand"><span class="brand-mark" aria-hidden="true">C</span> Chatbox</div>
+            <button id="new-conversation" class="primary sidebar-new" type="button" disabled><span aria-hidden="true">＋</span> Cuộc trò chuyện mới</button>
+            <button id="open-memory" class="nav-button" type="button" disabled>Memory</button>
+            <div class="history">
+                <h2>Cuộc trò chuyện</h2>
+                <nav aria-label="Chọn cuộc trò chuyện">
+                    <ul id="conversation-list"></ul>
+                </nav>
+            </div>
+        </aside>
+
+        <main class="main">
+            <header class="topbar">
+                <button id="menu-toggle" class="icon-button mobile-menu" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Mở thanh bên">☰</button>
+                <h1 id="conversation-title">Chatbox</h1>
+                <span class="model">Qwen2.5 · 3B</span>
+                <div id="conversation-actions" class="actions">
+                    <button id="rename-conversation" class="quiet" type="button" disabled>Đổi tên</button>
+                    <button id="delete-conversation" class="quiet danger" type="button" disabled>Xóa</button>
+                </div>
+            </header>
+
+            <section id="chat-view" class="chat-view" aria-label="Chat">
+                <div class="conversation" aria-label="Lịch sử">
+                    <div id="welcome" class="welcome">
+                        <h2>Bạn muốn hỏi gì?</h2>
+                        <p>Gửi câu hỏi hoặc đính kèm tài liệu bằng nút dấu cộng.</p>
+                    </div>
+                    <div id="messages" class="messages" role="log" aria-label="Tin nhắn"></div>
+                </div>
+                <form id="chat-form" class="chat-form">
+                    <p id="waiting" class="feedback" role="status"></p>
+                    <p id="chat-error" class="feedback error" role="alert"></p>
+                    <div class="composer">
+                        <div id="pending-files" class="file-list"></div>
+                        <textarea id="question" rows="2" maxlength="1500" placeholder="Nhập tin nhắn…" aria-label="Tin nhắn" disabled></textarea>
+                        <div class="composer-actions">
+                            <button id="attach-file" class="icon-button attach" type="button" aria-label="Đính kèm tệp" title="Đính kèm tệp" disabled>＋</button>
+                            <input id="document-file" type="file" accept=".md,.pdf,.doc,.docx" multiple hidden>
+                            <label class="visually-hidden" for="answer-mode">Chế độ trả lời</label>
+                            <select id="answer-mode" disabled>
+                                <option value="grounded">Chỉ dùng tài liệu/Memory</option>
+                                <option value="normal">Chat thường</option>
+                            </select>
+                            <button id="send-button" class="primary send" type="submit" disabled>Gửi</button>
+                        </div>
+                    </div>
+                </form>
+            </section>
+
+            <section id="memory-view" class="memory-view" aria-label="Memory" hidden>
+                <div class="memory-heading">
+                    <div>
+                        <h2>Kiến thức đã lưu</h2>
+                        <p>Tệp đính kèm được học tự động và dùng chung giữa các cuộc trò chuyện. Xóa tại đây gỡ kiến thức khỏi truy xuất. Bạn có thể đính kèm lại tệp gốc để học lại.</p>
+                    </div>
+                    <button id="clear-memory" class="quiet danger" type="button">Xóa toàn bộ</button>
+                </div>
+                <form id="memory-search-form" class="memory-search">
+                    <label class="visually-hidden" for="memory-search">Tìm trong Memory</label>
+                    <input id="memory-search" type="search" placeholder="Tìm theo nguồn hoặc nội dung" maxlength="200">
+                    <button class="quiet" type="submit">Tìm</button>
+                </form>
+                <p id="memory-feedback" class="feedback" role="status"></p>
+                <div class="memory-grid">
+                    <div id="memory-list" class="memory-list"></div>
+                    <div id="memory-detail" class="memory-detail" aria-label="Nội dung đã lưu"></div>
+                </div>
+            </section>
+        </main>
+    </div>
+</body>
+</html>
