@@ -10,7 +10,10 @@ from fastapi.staticfiles import StaticFiles
 from app.controllers.chat_controller import STATIC_DIR, router
 from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.services.memory_service import sync_legacy_documents
+from app.services.memory_snapshot import MemorySnapshots
 from app.services.document_service import RETRIEVAL_VERSION
+from app.services.semantic_search import SemanticSearch
+from app.services.semantic_cache import SemanticCache
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -33,7 +36,24 @@ async def lifespan(application: FastAPI):
     sync_legacy_documents(repository)
     application.state.repository = repository
     application.state.build = backend_build()
-    yield
+    semantic = SemanticSearch(repository)
+    application.state.semantic = semantic
+    semantic_cache = SemanticCache(semantic)
+    application.state.semantic_cache = semantic_cache
+    snapshots = MemorySnapshots(repository)
+    application.state.snapshots = snapshots
+    semantic.start()
+    cache_worker = semantic_cache.start()
+    snapshot_worker = snapshots.start()
+    try:
+        yield
+    finally:
+        semantic.stop.set()
+        semantic_cache.stop.set()
+        snapshots.stop.set()
+        snapshots.wake.set()
+        snapshot_worker.join(timeout=5)
+        cache_worker.join(timeout=5)
 
 
 app = FastAPI(title="Chatbot AI", lifespan=lifespan)

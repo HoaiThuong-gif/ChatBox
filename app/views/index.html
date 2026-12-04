@@ -15,6 +15,7 @@
             <div class="brand"><span class="brand-mark" aria-hidden="true">C</span> Chatbox</div>
             <button id="new-conversation" class="primary sidebar-new" type="button" disabled><span aria-hidden="true">＋</span> Cuộc trò chuyện mới</button>
             <button id="open-memory" class="nav-button" type="button" disabled>Memory</button>
+            <button id="open-rules" class="nav-button" type="button" disabled>Quy tắc</button>
             <div class="history">
                 <h2>Cuộc trò chuyện</h2>
                 <nav aria-label="Chọn cuộc trò chuyện">
@@ -53,13 +54,47 @@
                             <input id="document-file" type="file" accept=".md,.pdf,.doc,.docx" multiple hidden>
                             <label class="visually-hidden" for="answer-mode">Chế độ trả lời</label>
                             <select id="answer-mode" disabled>
-                                <option value="grounded">Chỉ dùng tài liệu/Memory</option>
-                                <option value="normal">Chat thường</option>
+                                <option value="auto">Tự động</option>
+                                <option value="grounded">Chỉ dùng tài liệu</option>
                             </select>
                             <button id="send-button" class="primary send" type="submit" disabled>Gửi</button>
                         </div>
                     </div>
                 </form>
+            </section>
+
+            <section id="rules-view" class="memory-view" aria-label="Quy tắc" hidden>
+                <div class="memory-heading"><h2>Quy tắc</h2></div>
+                <details class="memory-detail">
+                    <summary>Quy tắc hệ thống · Chỉ đọc</summary>
+                    <ul id="system-rules"></ul>
+                </details>
+                <form id="rule-form" class="memory-detail rule-form">
+                    <label>Loại quy tắc
+                        <select id="rule-kind">
+                            <option value="block_topic">Không trả lời theo chủ đề</option>
+                            <option value="require_sources">Bắt buộc dùng nguồn tài liệu</option>
+                            <option value="style">Kiểu trình bày</option>
+                        </select>
+                    </label>
+                    <label id="rule-topic-label">Chủ đề
+                        <input id="rule-topic" maxlength="140" required>
+                    </label>
+                    <label id="rule-style-label" hidden>Kiểu trình bày
+                        <select id="rule-style"><option value="short">Ngắn gọn</option>
+                            <option value="detailed">Chi tiết</option><option value="bullets">Danh sách</option></select>
+                    </label>
+                    <label>Phạm vi
+                        <select id="rule-scope"><option value="global">Toàn ứng dụng</option>
+                            <option value="conversation">Hội thoại đang chọn</option></select>
+                    </label>
+                    <div class="actions">
+                        <button id="rule-save" class="primary" type="submit">Thêm quy tắc</button>
+                        <button id="rule-cancel" class="quiet" type="button" hidden>Hủy chỉnh sửa</button>
+                    </div>
+                </form>
+                <p id="rules-feedback" class="feedback" role="status"></p>
+                <div id="dynamic-rules" aria-label="Quy tắc động"></div>
             </section>
 
             <section id="memory-view" class="memory-view" aria-label="Memory" hidden>

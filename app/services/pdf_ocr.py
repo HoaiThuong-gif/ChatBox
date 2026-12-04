@@ -6,15 +6,25 @@ from csv import QUOTE_NONE, DictReader
 from io import StringIO
 from math import sqrt
 from pathlib import Path
+from unicodedata import name
 
 import pymupdf
 
 
 def needs_ocr(text: str) -> bool:
     words = text.split()
-    # Lớp chữ lỗi font thường chèn ký hiệu giữa các chữ, dù trang vẫn có nhiều ký tự.
-    broken = re.findall(r"\w[~<>?{};\\]+\w|\ufffd|\(cid:\d+\)|[\ue000-\uf8ff]|Ã[\x80-\xbf]|á[º»]", text)
-    return not any(character.isalnum() for character in text) or len(broken) >= max(3, len(words) / 40)
+    if not any(character.isalnum() for character in text):
+        return True
+    broken = re.findall(r"\w[~<>?{};\\]+\w|\ufffd|\(cid:\d+\)|[\ue000-\uf8ff]|Ã[\x80-\xbf]|á[º»]|[\x00-\x08\x0e-\x1f]", text)
+    if len(broken) >= max(2, len(words) / 40):
+        return True
+    # Font lỗi có thể ánh xạ glyph sang chữ thuộc hệ chữ khác ngay trong một từ.
+    mixed = 0
+    for word in re.findall(r"[^\W\d_]{4,}", text):
+        scripts = {name(character, "").split(" ", 1)[0] for character in word}
+        if "LATIN" in scripts and len(scripts) > 1:
+            mixed += 1
+    return mixed >= max(2, len(words) / 40)
 
 
 def ocr_candidates(page) -> list[tuple[str, float]]:
@@ -38,10 +48,13 @@ def ocr_candidates(page) -> list[tuple[str, float]]:
             result = subprocess.run(
                 [str(executable), "stdin", "stdout", "-l", "vie+eng", "--dpi", str(dpi), "--psm", segmentation, "tsv"],
                 input=image, capture_output=True, check=True, timeout=35,
+                env={**os.environ, "OMP_THREAD_LIMIT": os.environ.get("OMP_THREAD_LIMIT", "1")},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("Không OCR được trang PDF. Kiểm tra Tesseract và các gói vie, eng rồi xử lý lại.") from error
+        if b"Failed loading language" in result.stderr or b"Error opening data file" in result.stderr:
+            raise ValueError("Tesseract thiếu dữ liệu ngôn ngữ vie hoặc eng. Hãy bổ sung rồi xử lý lại.")
         candidates.append(read_ocr_tsv(result.stdout.decode("utf-8")))
     return candidates
 

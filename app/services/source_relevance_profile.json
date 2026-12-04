@@ -1,0 +1,7 @@
+{
+  "feature": "rrf",
+  "rules": {
+    "high": [0.09869565217391305, 0.11190476190476191]
+  },
+  "model_version": "input-1:bge-m3:latest:7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab"
+}

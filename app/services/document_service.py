@@ -2,12 +2,14 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import PurePosixPath
 from textwrap import wrap
 
 from pydantic import ValidationError
 
-from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceReply
+from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding, EvidenceReply
+from app.services.document_chunks import CHUNK_CHARS, SENTENCE_BREAK, DocumentChunk, split_document
 from app.services.ollama_service import OllamaService
 from app.services.pdf_reader import read_pdf
 from app.services.word_reader import read_docx, read_legacy_doc
@@ -15,28 +17,23 @@ from app.services.word_reader import read_docx, read_legacy_doc
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_TEXT_CHARS = 250_000
 MAX_PDF_PAGES = 60
-CHUNK_CHARS = 650
 MAX_CANDIDATES = 5
 EVIDENCE_BATCH_SIZE = 8
 DOCUMENT_EXTENSIONS = {".md", ".pdf", ".doc", ".docx"}
 # Tăng phiên bản khi cách đọc hoặc cách chia đoạn thay đổi.
-EXTRACTION_VERSION = "extraction-4"
-PDF_EXTRACTION_VERSION = "extraction-5"
-RETRIEVAL_VERSION = "keyword-12"
+EXTRACTION_VERSION = "extraction-6"
+RETRIEVAL_VERSION = "hybrid-4-routing"
 NO_EVIDENCE = "Không đủ thông tin trong tài liệu để trả lời câu hỏi này."
+QUANTITY_IN_SENTENCE = re.compile(
+    r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)(?=\s*(?:%|/\d|\s(?:ngày|tuần|tháng|giờ|phút|giây|"
+    r"điểm|máy|người|hồ sơ|tín chỉ|đồng|kg|km|GB|MB)\b))", re.IGNORECASE,
+)
 STOP_WORDS = set(
     "ai ay bao bi bo cac cai can cho co cua da dang dau day den duoc gi hay hon khac khi "
-    "khong la lai lam luc moi mot nao nay nhieu nhung noi o phai ra roi sao se theo thi "
+    "la lai lam luc moi mot nao nay nhieu nhung noi o phai ra roi sao se theo thi "
     "toi tren trong tu va ve vi voi vui long biet the nao nhu hay giup minh em ban "
     "what when where which how who is are the in at for to does do can me please".split()
 )
-
-
-@dataclass(frozen=True)
-class DocumentChunk:
-    text: str
-    page: int | None = None
-    context: str = ""
 
 
 @dataclass(frozen=True)
@@ -52,7 +49,7 @@ def read_document(filename: str, content: bytes) -> list[DocumentChunk]:
 
 
 def extraction_version(extension: str) -> str:
-    return PDF_EXTRACTION_VERSION if extension == ".pdf" else EXTRACTION_VERSION
+    return EXTRACTION_VERSION
 
 
 def process_document(filename: str, content: bytes) -> ProcessedDocument:
@@ -61,8 +58,7 @@ def process_document(filename: str, content: bytes) -> ProcessedDocument:
     if extension == ".pdf":
         pages, report = read_pdf(content, MAX_PDF_PAGES, MAX_TEXT_CHARS)
         text = "\n\n".join(pages)
-        # Chia từng trang riêng để trích dẫn hiển thị đúng số trang của đoạn nguồn.
-        chunks = [chunk for number, page in enumerate(pages, start=1) for chunk in split_pdf_page(page, number)]
+        chunks = split_document(pages, report)
     else:
         readers = {".md": read_markdown, ".doc": read_legacy_doc, ".docx": read_docx}
         reader = readers.get(extension)
@@ -71,7 +67,7 @@ def process_document(filename: str, content: bytes) -> ProcessedDocument:
         text = reader(content)
         if len(text) > MAX_TEXT_CHARS:
             raise ValueError("Tài liệu vượt quá 250.000 ký tự.")
-        chunks = split_text(text)
+        chunks = split_document([text])
 
     if not text.strip() and not (report and any(page["warning"] for page in report)):
         if extension == ".pdf":
@@ -99,27 +95,6 @@ def split_text(text: str, page: int | None = None) -> list[DocumentChunk]:
             DocumentChunk(text=part, page=page)
             for part in wrap(" ".join(paragraph.split()), width=CHUNK_CHARS)
         )
-    return chunks
-
-
-def split_pdf_page(text: str, page: int) -> list[DocumentChunk]:
-    # Tiêu đề được giữ làm ngữ cảnh của đoạn, nhưng đoạn trích vẫn thuộc riêng trang này.
-    chunks = []
-    section = ""
-    lines = []
-    for line in text.splitlines():
-        line = line.strip()
-        heading = re.match(r"^(?:[IVX]+[.]|\d+(?:\.\d+)*[.]?)\s+\D", line)
-        if heading and len(line) < 105:
-            chunks.extend(DocumentChunk(chunk.text, page, section) for chunk in split_text("\n".join(lines), page))
-            section, lines = line, [line]
-        elif re.match(r"^[-+*•–—]\s+", line):
-            # Các dòng điều kiện thường có nhiều mức điểm khác nhau. Giữ từng gạch đầu dòng riêng.
-            chunks.extend(DocumentChunk(chunk.text, page, section) for chunk in split_text("\n".join(lines), page))
-            lines = [line]
-        else:
-            lines.append(line)
-    chunks.extend(DocumentChunk(chunk.text, page, section) for chunk in split_text("\n".join(lines), page))
     return chunks
 
 
@@ -190,7 +165,8 @@ def answer_from_document(
     question: str, filename: str, chunks: list[DocumentChunk], ollama: OllamaService
 ) -> DocumentChatResponse:
     candidates = find_relevant_chunks(question, chunks)
-    sources = [DocumentSource(filename=filename, excerpt=chunk.text, page=chunk.page, context=chunk.context)
+    sources = [DocumentSource(filename=filename, excerpt=chunk.text, page=chunk.page, page_end=chunk.page_end,
+                              context=chunk.context)
                for chunk in candidates]
     return answer_from_sources(question, sources, ollama)
 
@@ -198,7 +174,14 @@ def answer_from_document(
 def answer_from_sources(
     question: str, candidates: list[DocumentSource], ollama: OllamaService
 ) -> DocumentChatResponse:
-    insufficient = DocumentChatResponse(answer=NO_EVIDENCE)
+    insufficient = assess_evidence(DocumentChatResponse(answer=NO_EVIDENCE), question, "missing",
+                                   "Chưa xác minh được đoạn nào trực tiếp trả lời yêu cầu.")
+    identifiers = {word for word in normalized_words(question) if len(word) >= 3
+                   and any(c.isalpha() for c in word) and any(c.isdigit() for c in word)}
+    if identifiers:
+        candidates = [source for source in candidates if identifiers <=
+                      (query_matches(question, source.excerpt, f"{source.filename} {source.context}")[0] |
+                       set(normalized_words(f"{source.filename} {source.context}")))]
     if not candidates:
         return insufficient
 
@@ -213,11 +196,23 @@ def answer_from_sources(
     checked = verify_evidence(question, candidates, ollama, with_context=True)
     if checked is None and len(candidates) > 1:
         # Một lần thử với ít ngữ cảnh hơn nếu mô hình nhỏ bị nhiễu. Vẫn kiểm tra nguyên văn.
-        retry = candidates if len(groups) > 1 else candidates[:3]
+        uses_semantic = any(source.semantic_score for source in candidates)
+        retry = candidates[:3] if uses_semantic or len(groups) == 1 else candidates
         checked = verify_evidence(question, retry, ollama, with_context=False)
+        if checked is None and uses_semantic:
+            closest = max(candidates, key=lambda source: source.semantic_score)
+            if closest.semantic_score >= 0.54:
+                checked = verify_evidence(question, [closest], ollama, with_context=False)
     if len(groups) > 1 and multi_part:
         checked = add_missing_sources(question, groups, ollama, checked)
     return checked or insufficient
+
+
+def assess_evidence(reply: DocumentChatResponse, requirement: str, status: str, reason: str) -> DocumentChatResponse:
+    reply.evidence = EvidenceAssessment.from_findings([
+        EvidenceFinding(requirement=requirement, status=status, reason=reason),
+    ])
+    return reply
 
 
 def add_missing_sources(question: str, groups: dict, ollama: OllamaService,
@@ -233,6 +228,10 @@ def add_missing_sources(question: str, groups: dict, ollama: OllamaService,
             replies.append(checked)
     if not replies:
         return None
+    if conflict := next((reply for reply in replies if reply.evidence.findings[0].status == "conflict"), None):
+        return conflict
+    if unresolved := next((reply for reply in replies if reply.answer.startswith("Chưa đủ căn cứ xác minh nguồn mâu thuẫn")), None):
+        return unresolved
     sources = [source for reply in replies for source in reply.sources]
     if len({(source.memory_id, source.filename) for source in sources}) == 1:
         return replies[0]
@@ -243,11 +242,81 @@ def add_missing_sources(question: str, groups: dict, ollama: OllamaService,
             source = next(source for source in reply.sources if quote in normalize_excerpt(source.excerpt))
             lines[(source.filename, quote)] = None
     answer = "\n\n".join(f"{filename}:\n{quote}" for filename, quote in lines)
-    return DocumentChatResponse(answer=answer, sources=sources)
+    status = "supported" if initial and initial.evidence.status == "sufficient" else "partial"
+    reason = ("Các trích dẫn đã đối chiếu trực tiếp với đoạn nguồn." if status == "supported" else
+              "Đã xác minh các đoạn được trích riêng theo nguồn. Chưa xác nhận đủ toàn bộ yêu cầu.")
+    return assess_evidence(DocumentChatResponse(answer=answer, sources=sources), question, status, reason)
 
 
 def normalize_excerpt(text: str) -> str:
     return unicodedata.normalize("NFC", " ".join(text.split()))
+
+
+def conflicting_quantities(sources: list[DocumentSource], candidates: list[DocumentSource]) -> list[DocumentSource]:
+    # The complete sentence and its section must agree except for one measured value.
+    # A different year, condition, unit or negation therefore produces a different signature.
+    def fact(sentence: str, source: DocumentSource) -> tuple[tuple, Decimal] | None:
+        matches = list(QUANTITY_IN_SENTENCE.finditer(sentence))
+        if len(matches) != 1:
+            return None
+        value = matches[0]
+        suffix = sentence[value.end():].lstrip()
+        unit = suffix[0] if suffix.startswith(("%", "/")) else ""
+        pattern = (*normalized_words(sentence[:value.start()]), unit, *normalized_words(suffix))
+        section = source.context.removeprefix(source.filename).strip()
+        periods = edition_markers(source)
+        return (tuple(normalized_words(section)), periods, pattern), Decimal(value[1].replace(",", "."))
+
+    pool = {}
+    for source in candidates:
+        for sentence in SENTENCE_BREAK.split(normalize_excerpt(source.excerpt)):
+            if parsed := fact(sentence, source):
+                signature, value = parsed
+                pool.setdefault(signature, []).append((value, source, sentence))
+    for source in sources:
+        complete = SENTENCE_BREAK.split(normalize_excerpt(source.excerpt))
+        for quote in (source.quote or source.excerpt).split("\n\n"):
+            if normalize_excerpt(quote) not in complete:
+                continue
+            if parsed := fact(quote, source):
+                signature, value = parsed
+                other = next(((candidate, sentence) for amount, candidate, sentence in pool.get(signature, [])
+                              if amount != value and
+                              (candidate.memory_id, candidate.filename) != (source.memory_id, source.filename)), None)
+                if other:
+                    candidate, sentence = other
+                    return [source, candidate.model_copy(update={"quote": sentence})]
+    return []
+
+
+def edition_markers(source: DocumentSource) -> tuple[str, ...]:
+    text = " ".join(normalized_words(f"{source.filename} {source.context}"))
+    return tuple(sorted(set(re.findall(r"\b(?:20\d{2}|v\d+|(?:rev|ban|version|phien ban) \d+)\b", text))))
+
+
+def conflicting_polarities(sources: list[DocumentSource]) -> list[DocumentSource]:
+    # Compare complete symmetric statements in the same subsection and edition.
+    negation = re.compile(r"\b(?:không|not)\s+", re.I)
+    seen = {}
+    for source in sources:
+        section = tuple(normalized_words(source.context.removeprefix(source.filename)))
+        periods = edition_markers(source)
+        if not section:
+            continue
+        for quote in (source.quote or "").split("\n\n"):
+            if quote not in SENTENCE_BREAK.split(normalize_excerpt(source.excerpt)):
+                continue
+            normalized, count = negation.subn("", quote)
+            if count > 1:
+                continue
+            signature = (section, periods, tuple(normalized_words(normalized)))
+            previous = seen.get(signature)
+            if previous and previous[0] != bool(count) and (
+                previous[1].memory_id, previous[1].document_id, previous[1].filename
+            ) != (source.memory_id, source.document_id, source.filename):
+                return [previous[1], source]
+            seen[signature] = (bool(count), source)
+    return []
 
 
 def verify_evidence(question: str, candidates: list[DocumentSource], ollama: OllamaService,
@@ -275,7 +344,11 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
             continue
         if quote not in quotes:
             quotes.append(quote)
-        sources[item.source] = source
+        previous = sources.get(item.source)
+        cited_text = previous.quote if previous else quote
+        if previous and quote not in previous.quote.split("\n\n"):
+            cited_text += f"\n\n{quote}"
+        sources[item.source] = source.model_copy(update={"quote": cited_text})
 
     if not quotes:
         return None
@@ -283,6 +356,34 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         # Một câu trích đúng nguyên văn vẫn có thể nói về thuộc tính khác của cùng đối tượng.
         question_terms = search_terms(question)
         verified_terms = search_terms(" ".join([*quotes, *(source.context for source in sources.values())]))
-        if len(question_terms) >= 4 and 2 * len(question_terms & verified_terms) < len(question_terms):
+        verified_matches = len(question_terms & verified_terms)
+        semantic_support = any(source.semantic_score >= 0.48 for source in sources.values())
+        if len(question_terms) >= 4 and 2 * verified_matches < len(question_terms) and not semantic_support:
             return None
-    return DocumentChatResponse(answer="\n\n".join(quotes), sources=list(sources.values()))
+    answer = "\n\n".join(quotes)
+    selected = list(sources.values())
+    conflicts = conflicting_quantities(selected, candidates) or conflicting_polarities(selected)
+    if conflicts:
+        excerpts = "\n\n".join(f"{source.filename}\n{source.quote}" for source in conflicts)
+        reply = DocumentChatResponse(answer="Các nguồn nêu thông tin mâu thuẫn. Cần làm rõ điều kiện hoặc phiên bản.\n\n"
+                                          + excerpts, sources=conflicts)
+        return assess_evidence(reply, question, "conflict",
+                               "Có nhiều trích dẫn nguyên văn được nhận diện là mâu thuẫn trong cùng phạm vi.")
+    if evidence.conflict:
+        reply = DocumentChatResponse(answer="Chưa đủ căn cứ xác minh nguồn mâu thuẫn trong cùng phạm vi.",
+                                     sources=selected)
+        return assess_evidence(reply, question, "partial",
+                               "Các đoạn đã đối chiếu nguyên văn. Chưa xác định được chúng cùng đối tượng, tiêu chí và điều kiện.")
+    if not partial and not is_summary_request(question):
+        conditional = re.search(r"\b(?:neu|chi khi|ngoai tru|dong thoi|truong hop|provided that|unless)\b",
+                                " ".join(normalized_words(question)))
+        if conditional and not ollama.quotes_support(question, [
+            {"quote": source.quote, "context": source.context} for source in selected
+        ]):
+            return None
+    if partial:
+        reason = "Đã kiểm tra nguyên văn trích dẫn. Phạm vi kiểm chứng giới hạn trong nhóm nguồn này."
+    else:
+        reason = "Trích dẫn trả lời trực tiếp yêu cầu và khớp nguyên văn với đoạn nguồn đã kiểm tra."
+    reply = DocumentChatResponse(answer=answer, sources=list(sources.values()))
+    return assess_evidence(reply, question, "partial" if partial else "supported", reason)

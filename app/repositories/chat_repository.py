@@ -75,6 +75,21 @@ class ChatRepository:
                 db.execute("DELETE FROM answer_cache")
                 db.execute("UPDATE memory_state SET revision = revision + 1 WHERE id = 1")
                 db.execute("PRAGMA user_version = 5")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 6:
+                db.execute("ALTER TABLE memory_items ADD COLUMN review_report_json TEXT")
+                db.execute("ALTER TABLE document_texts ADD COLUMN review_reason TEXT")
+                db.execute("PRAGMA user_version = 6")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            semantic_tables = db.execute("""SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+                AND name IN ('embedding_values', 'embedding_links', 'memory_labels', 'semantic_state')""").fetchone()[0]
+            if version < 7 or (version == 7 and semantic_tables != 4):
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("semantic_schema.sql").read_text(encoding="utf-8"))
+            if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("chroma_migration.sql").read_text(encoding="utf-8"))
+            if db.execute("PRAGMA user_version").fetchone()[0] < 9:
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("snapshot_schema.sql").read_text(encoding="utf-8"))
+            if db.execute("PRAGMA user_version").fetchone()[0] < 10:
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("phase4_migration.sql").read_text(encoding="utf-8"))
             stored = {row[0] for row in db.execute("SELECT storage_name FROM documents")}
             # Thu hồi file chưa kịp gắn vào DB nếu tiến trình dừng giữa một lần ghi.
             for path in self.uploads.iterdir():
@@ -129,8 +144,13 @@ class ChatRepository:
                 item = dict(attachment)
                 attachments.setdefault(item.pop("message_id"), []).append(item)
             rows = db.execute(
-                """SELECT id, role, content, sources_json, read_documents_json, created_at
-                   FROM messages WHERE conversation_id = ? ORDER BY id""",
+                """SELECT m.id, m.role, m.content, m.sources_json, m.read_documents_json, m.created_at,
+                          e.assessment_json, c.intent AS interpreted_question, c.clarification,
+                          delivery.answer_origin, delivery.cache_kind
+                   FROM messages m LEFT JOIN message_evidence e ON e.message_id = m.id
+                   LEFT JOIN message_context c ON c.message_id = m.id AND m.role = 'assistant'
+                   LEFT JOIN message_delivery delivery ON delivery.message_id=m.id AND m.role='assistant'
+                   WHERE m.conversation_id = ? ORDER BY m.id""",
                 (conversation_id,),
             )
             messages = []
@@ -138,6 +158,7 @@ class ChatRepository:
                 message = dict(row)
                 message["sources"] = json.loads(message.pop("sources_json"))
                 message["read_documents"] = json.loads(message.pop("read_documents_json"))
+                message["evidence"] = json.loads(message.pop("assessment_json") or "null")
                 message["attachments"] = attachments.get(message["id"], [])
                 messages.append(message)
             return {**conversation, "messages": messages}
@@ -165,6 +186,40 @@ class ChatRepository:
         with self.connect() as db:
             return self.require_conversation(db, conversation_id, with_document=True)
 
+    def recent_context(self, conversation_id: int, *, grounded: bool) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute("""SELECT m.role, substr(m.content, 1, 600) AS content,
+                    c.intent, c.scale, c.memory_revision, c.clarification,
+                    COALESCE(delivery.answer_origin,
+                        CASE WHEN EXISTS(SELECT 1 FROM messages a WHERE a.id=m.id+1 AND a.conversation_id=m.conversation_id
+                                         AND a.role='assistant' AND json_array_length(a.sources_json)>0)
+                             THEN 'memory' END) AS answer_origin
+                FROM messages m LEFT JOIN message_context c ON c.message_id = m.id
+                LEFT JOIN message_delivery delivery ON delivery.message_id=m.id
+                WHERE m.conversation_id = ? AND
+                    NOT EXISTS (SELECT 1 FROM operational_messages op WHERE op.message_id=m.id) AND
+                    ((m.role = 'user' AND c.mode IS NULL) OR c.mode = ?
+                      AND (? = 0 OR m.role = 'user'))
+                ORDER BY m.id DESC LIMIT 10""",
+                (conversation_id, "grounded" if grounded else "normal", grounded)).fetchall()
+            return [dict(row) for row in reversed(rows)]
+
+    def latest_question_mode(self, conversation_id: int) -> str | None:
+        with self.connect() as db:
+            row = db.execute("""SELECT c.mode FROM messages m LEFT JOIN message_context c ON c.message_id=m.id
+                WHERE m.conversation_id=? AND m.role='user'
+                AND NOT EXISTS (SELECT 1 FROM operational_messages o WHERE o.message_id=m.id)
+                ORDER BY m.id DESC LIMIT 1""",(conversation_id,)).fetchone()
+            return row[0] if row else None
+
+    @staticmethod
+    def save_context(db, user_id: int, assistant_id: int, mode: str, reply: DocumentChatResponse,
+                     revision: int | None = None) -> None:
+        db.execute("INSERT INTO message_context VALUES (?, ?, ?, ?, ?, ?)",
+                   (user_id, mode, reply.interpreted_question, reply.verified_scale, revision, reply.clarification))
+        db.execute("INSERT INTO message_context(message_id,mode,intent,clarification) VALUES (?, ?, ?, ?)",
+                   (assistant_id, mode, reply.interpreted_question, reply.clarification))
+
     def get_cached_answer(self, conversation_id: int, document_id: int, cache_key: str) -> str | None:
         with self.connect() as db:
             row = db.execute(
@@ -174,7 +229,7 @@ class ChatRepository:
             return row[0] if row is not None else None
 
     def save_exchange(self, snapshot: sqlite3.Row, question: str, reply: DocumentChatResponse,
-                      cache_key: str | None) -> None:
+                      cache_key: str | None, *, memory_revision: int | None = None) -> None:
         conversation_id = snapshot["id"]
         document_id = snapshot["document_id"]
         sources = json.dumps([source.model_dump() for source in reply.sources], ensure_ascii=False)
@@ -183,21 +238,34 @@ class ChatRepository:
             # Ollama chạy ngoài giao dịch. Kiểm tra lại tài liệu trước khi lưu kết quả trả về.
             if (current["document_id"], current["revision"]) != (document_id, snapshot["revision"]):
                 raise RepositoryError("Tài liệu đã thay đổi trong lúc trả lời. Hãy gửi lại câu hỏi.", 409)
+            if memory_revision is not None and db.execute(
+                "SELECT revision FROM memory_state WHERE id = 1"
+            ).fetchone()[0] != memory_revision:
+                raise RepositoryError("Memory vừa thay đổi. Hãy gửi lại câu hỏi.", 409)
 
-            db.executemany(
+            user_id = db.execute("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'user', ?)",
+                                 (conversation_id, question)).lastrowid
+            message_id = db.execute(
                 """INSERT INTO messages (conversation_id, role, content, document_id, sources_json)
-                   VALUES (?, ?, ?, ?, ?)""",
-                [
-                    (conversation_id, "user", question, None, "[]"),
-                    (conversation_id, "assistant", reply.answer, document_id, sources),
-                ],
-            )
+                   VALUES (?, 'assistant', ?, ?, ?)""",
+                (conversation_id, reply.answer, document_id, sources),
+            ).lastrowid
+            self.save_evidence(db, message_id, reply)
+            self.save_context(db, user_id, message_id, "normal" if document_id is None else "grounded",
+                              reply, memory_revision)
             if cache_key and reply.sources:
                 db.execute(
                     """INSERT OR IGNORE INTO answer_cache (conversation_id, document_id, cache_key, response_json)
                        VALUES (?, ?, ?, ?)""",
                     (conversation_id, document_id, cache_key, reply.model_dump_json()),
                 )
+
+    @staticmethod
+    def save_evidence(db, message_id: int, reply: DocumentChatResponse) -> None:
+        if reply.evidence:
+            db.execute("INSERT INTO message_evidence VALUES (?, ?)", (message_id, reply.evidence.model_dump_json()))
+        if reply.answer_origin or reply.cache_kind:
+            db.execute("INSERT INTO message_delivery VALUES (?, ?, ?)", (message_id, reply.answer_origin, reply.cache_kind))
 
     def list_documents(self) -> list[dict]:
         with self.connect() as db:
@@ -215,8 +283,16 @@ class ChatRepository:
         with self.connect() as db:
             return db.execute("SELECT * FROM document_texts WHERE processing_key = ?", (processing_key,)).fetchone()
 
+    def find_duplicate_document(self, db, content_hash: str, extension: str):
+        records = db.execute(
+            """SELECT d.* FROM documents d JOIN document_texts t USING(processing_key)
+               WHERE t.content_sha256 = ? AND lower(d.storage_name) LIKE ? ORDER BY d.id""",
+            (content_hash, "%" + extension),
+        )
+        return next((record for record in records if (self.uploads / record["storage_name"]).is_file()), None)
+
     def save_document(self, filename: str, extension: str, content: bytes, processed: dict,
-                      document_id: int | None = None, *, reuse: bool = False, needs_review: bool = False) -> dict:
+                      document_id: int | None = None, *, reuse: bool = False) -> dict:
         storage_name = f"{uuid4().hex}{extension}"
         path = self.uploads / storage_name
         old_file = None
@@ -225,26 +301,11 @@ class ChatRepository:
             with self.connect(write=True) as db:
                 # Dùng tên do máy chủ tạo và mở ở chế độ tạo mới để file upload không ghi đè file nào.
                 old = self.require_document(db, document_id) if document_id is not None else None
-                self.save_processed_document(db, processed)
                 if reuse and old is None:
-                    existing = db.execute(
-                        """SELECT d.* FROM documents d JOIN document_texts t USING(processing_key)
-                           WHERE t.content_sha256 = ? AND lower(d.storage_name) LIKE ? ORDER BY d.id""",
-                        (processed["content_sha256"], "%" + extension),
-                    )
-                    for item in existing:
-                        if not (self.uploads / item["storage_name"]).is_file():
-                            continue
-                        if not needs_review and item["processing_key"] != processed["processing_key"]:
-                            db.execute("UPDATE documents SET processing_key = ?, revision = revision + 1 WHERE id = ?",
-                                       (processed["processing_key"], item["id"]))
-                            db.execute("DELETE FROM answer_cache WHERE document_id = ?", (item["id"],))
-                            # Cache theo lượt có khóa chứa revision, nên các câu hỏi khác vẫn giữ được cache.
-                            self.delete_unused_text(db, item["processing_key"])
-                        if needs_review and item["processing_key"] != processed["processing_key"]:
-                            self.delete_unused_text(db, processed["processing_key"])
-                        return dict(db.execute(f"SELECT {DOCUMENT_COLUMNS}, processing_key FROM documents WHERE id = ?",
-                                               (item["id"],)).fetchone())
+                    duplicate = self.find_duplicate_document(db, processed["content_sha256"], extension)
+                    if duplicate is not None:
+                        return {key: duplicate[key] for key in (*DOCUMENT_COLUMNS.split(", "), "processing_key")}
+                self.save_processed_document(db, processed)
                 with path.open("xb") as file:
                     created_file = True
                     file.write(content)
@@ -278,7 +339,7 @@ class ChatRepository:
     @staticmethod
     def save_processed_document(db, processed: dict, *, refresh: bool = False) -> None:
         conflict = """DO UPDATE SET extracted_text = excluded.extracted_text, chunks_json = excluded.chunks_json,
-            pages_json = excluded.pages_json, report_json = excluded.report_json""" if refresh else "DO NOTHING"
+            pages_json = excluded.pages_json, report_json = excluded.report_json, review_reason = NULL""" if refresh else "DO NOTHING"
         db.execute(
             f"""INSERT INTO document_texts
                     (processing_key, content_sha256, extracted_text, chunks_json, pages_json, report_json)

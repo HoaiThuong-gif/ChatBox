@@ -6,11 +6,14 @@ const messages = $("#messages");
 const conversation = $(".conversation");
 const chatView = $("#chat-view");
 const memoryView = $("#memory-view");
+const rulesView = $("#rules-view");
 const chatError = $("#chat-error");
 const waiting = $("#waiting");
 const memoryFeedback = $("#memory-feedback");
 const newButton = $("#new-conversation");
 const memoryButton = $("#open-memory");
+const rulesButton = $("#open-rules");
+const rulesFeedback = $("#rules-feedback");
 const documentInput = $("#document-file");
 const modeInput = $("#answer-mode");
 
@@ -18,6 +21,10 @@ let conversations = [];
 let active = null;
 let attachments = [];
 let busy = false;
+let memoryQuery = "";
+let editedRule = null;
+const reprocessing = new Set();
+const pendingTurns = new Map();
 
 function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -63,7 +70,7 @@ function renderReadDocument(document) {
     return details;
 }
 
-function appendMessage(role, content, sources = [], files = [], cached = false, readDocuments = []) {
+function appendMessage(role, content, sources = [], files = [], cached = false, readDocuments = [], status = {}) {
     const message = element("article", "", `message message--${role}`);
     message.append(element("h3", role === "user" ? "Bạn" : "AI"));
     if (files.length) {
@@ -71,17 +78,55 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
         cards.append(...files.map((file) => fileCard(file)));
         message.append(cards);
     }
+    if (status.clarification) message.append(element("p", "Cần làm rõ câu hỏi", "cache-note"));
     if (content) message.append(element("p", content));
+    if (status.interpreted_question) {
+        const context = element("details", "", "source");
+        context.append(element("summary", "Câu hỏi dùng để tìm nguồn"), element("p", status.interpreted_question));
+        message.append(context);
+    }
     for (const document of readDocuments) message.append(renderReadDocument(document));
-    if (cached) message.append(element("p", "Dùng lại câu trả lời đã lưu", "cache-note"));
+    const originLabel = { memory: "Memory", qwen: "Kiến thức chung Qwen",
+        mixed: "Kết hợp Memory và Qwen", insufficient: "Không đủ căn cứ" };
+    const origin = originLabel[status.answer_origin];
+    if (origin) message.append(element("p", origin, "cache-note answer-origin"));
+    if (status.cache_kind || cached) {
+        const kind = status.cache_kind === "semantic" ? "Semantic cache" : "Exact cache";
+        message.append(element("p", `Dùng lại câu trả lời đã lưu · ${kind}`, "cache-note answer-cache"));
+    } else if (origin) message.append(element("p", "Xử lý mới", "cache-note"));
+    if (status.search_status === "keyword" || status.search_status === "partial") {
+        const summary = status.search_status === "keyword" ? "Lượt này dùng tìm kiếm từ khóa." : "Chỉ mục ngữ nghĩa còn thiếu.";
+        message.append(element("p", [summary, status.search_notice].filter(Boolean).join(" "), "cache-note"));
+    }
+    if (status.indexing_documents?.length) {
+        message.append(element("p", `Chỉ mục ngữ nghĩa chưa hoàn tất: ${status.indexing_documents.join(", ")}.`, "cache-note"));
+    }
+    let sourcePanel = message;
+    if (status.evidence) {
+        const evidence = status.evidence;
+        sourcePanel = element("details", "", "source evidence");
+        const label = evidence.status === "sufficient" ? "Đủ" : "Thiếu";
+        const relevance = { high: "Cao", medium: "Trung bình", low: "Thấp", undetermined: "Chưa xác định" };
+        sourcePanel.append(element("summary", `Bằng chứng: ${label}`),
+            element("p", `Mức độ liên quan: ${relevance[evidence.relevance] ?? relevance.undetermined}`));
+        const findings = element("ul");
+        const labels = { supported: "Có căn cứ", missing: "Thiếu căn cứ", partial: "Có căn cứ một phần",
+            conflict: "Nguồn mâu thuẫn" };
+        for (const item of evidence.findings) {
+            findings.append(element("li", `${labels[item.status]} · ${item.requirement} — ${item.reason}`));
+        }
+        sourcePanel.append(findings);
+        message.append(sourcePanel);
+    }
     for (const source of sources) {
-        // Nội dung file và nguồn luôn được hiển thị dưới dạng văn bản.
         const details = element("details", "", "source");
-        details.open = true;
-        const page = source.page ? ` · Trang ${source.page}` : "";
+        details.open = !status.evidence;
+        const page = source.page ? ` · ${pageLabel(source)}` : "";
         const origin = source.memory_id ? "Memory" : "Nguồn";
-        details.append(element("summary", `${origin} · ${source.filename}${page}`), element("p", source.excerpt));
-        message.append(details);
+        const revision = source.document_revision ? ` · Bản ${source.document_revision}` : "";
+        details.append(element("summary", `${origin} · ${source.filename}${page}${revision}`),
+            element("p", source.quote || source.excerpt));
+        sourcePanel.append(details);
     }
     $("#welcome").hidden = true;
     messages.append(message);
@@ -109,14 +154,18 @@ function jsonOptions(method, data) {
 }
 
 function syncControls() {
+    const pending = pendingTurns.get(active?.id);
     newButton.disabled = busy;
     memoryButton.disabled = busy;
+    rulesButton.disabled = busy;
     for (const selector of ["#rename-conversation", "#delete-conversation", "#attach-file", "#question",
         "#answer-mode", "#send-button"]) {
-        $(selector).disabled = busy || !active;
+        $(selector).disabled = busy || !active || Boolean(pending);
     }
-    for (const button of document.querySelectorAll("#conversation-list button, #pending-files button, #memory-view button")) {
-        button.disabled = busy || (button.id === "clear-memory" && !$("#memory-list button"));
+    for (const button of document.querySelectorAll("#conversation-list button, #pending-files button, #memory-view button, #rules-view button")) {
+        button.disabled = busy || reprocessing.has(button.dataset.reprocessId)
+            || (Boolean(pending) && button.closest("#pending-files") !== null)
+            || (button.id === "clear-memory" && !$("#memory-list button"));
     }
 }
 
@@ -130,10 +179,10 @@ async function runAction(action, status = "") {
     try {
         await action();
     } catch (error) {
-        (memoryView.hidden ? chatError : memoryFeedback).textContent = error.message;
+        (!rulesView.hidden ? rulesFeedback : memoryView.hidden ? chatError : memoryFeedback).textContent = error.message;
     } finally {
         busy = false;
-        waiting.textContent = "";
+        waiting.textContent = pendingTurns.has(active?.id) ? pendingTurns.get(active.id).status : "";
         syncControls();
     }
 }
@@ -186,14 +235,19 @@ function addAttachments(files) {
 
 async function openConversation(id) {
     const same = active?.id === id;
-    active = id ? await api(`/conversations/${id}`) : null;
+    const pendingAtLoad = pendingTurns.get(id);
+    let loaded = id ? await api(`/conversations/${id}`) : null;
+    if (pendingAtLoad && !pendingTurns.has(id)) loaded = await api(`/conversations/${id}`);
+    active = loaded;
     const url = new URL(location.href);
     if (active) url.searchParams.set("conversation", active.id);
     else url.searchParams.delete("conversation");
     history.replaceState(null, "", url);
     chatView.hidden = false;
     memoryView.hidden = true;
+    rulesView.hidden = true;
     memoryButton.removeAttribute("aria-current");
+    rulesButton.removeAttribute("aria-current");
     $("#conversation-actions").hidden = false;
     $("#conversation-title").textContent = active?.title ?? "Chatbox";
     if (!same) {
@@ -204,8 +258,10 @@ async function openConversation(id) {
     messages.replaceChildren();
     $("#welcome").hidden = false;
     for (const message of active?.messages ?? []) {
-        appendMessage(message.role, message.content, message.sources, message.attachments, false, message.read_documents);
+        appendMessage(message.role, message.content, message.sources, message.attachments, false, message.read_documents, message);
     }
+    const pending = pendingTurns.get(active?.id);
+    if (pending) pending.node = appendMessage("user", pending.question, [], pending.files);
     conversation.scrollTop = conversation.scrollHeight;
     renderConversations();
     toggleSidebar(false);
@@ -217,40 +273,55 @@ async function createConversation() {
     await openConversation(item.id);
 }
 
-form.addEventListener("submit", (event) => {
+form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const question = questionInput.value.trim();
     if (!active || (!question && !attachments.length)) {
         chatError.textContent = "Nhập câu hỏi hoặc đính kèm tệp.";
         return;
     }
-    runAction(async () => {
-        const formData = new FormData();
-        formData.set("question", question);
-        formData.set("mode", modeInput.value);
-        for (const file of attachments) {
-            formData.append("files", file.local);
-        }
-
-        const pending = appendMessage("user", question || "Đọc tài liệu đính kèm.", [], attachments.map(
-            (file) => ({ filename: file.filename, byte_size: file.byte_size }),
-        ));
-        conversation.scrollTop = conversation.scrollHeight;
-        try {
-            const reply = await api(`/conversations/${active.id}/turns`, { method: "POST", body: formData });
-            pending.remove();
-            appendMessage("user", question || "Đọc tài liệu đính kèm.", [], reply.attachments);
-            appendMessage("assistant", reply.answer, reply.sources, [], reply.cached, reply.read_documents);
+    const id = active.id;
+    if (busy || pendingTurns.has(id)) return;
+    const formData = new FormData();
+    formData.set("question", question);
+    formData.set("mode", modeInput.value);
+    for (const file of attachments) formData.append("files", file.local);
+    const pending = {
+        question: question || "Đọc tài liệu đính kèm.",
+        files: attachments.map(({ filename, byte_size }) => ({ filename, byte_size })),
+        status: attachments.length ? "Đang đọc tài liệu và xử lý tin nhắn…" : "Đang xử lý tin nhắn…",
+    };
+    pending.node = appendMessage("user", pending.question, [], pending.files);
+    pendingTurns.set(id, pending);
+    waiting.textContent = pending.status;
+    chatError.textContent = "";
+    syncControls();
+    conversation.scrollTop = conversation.scrollHeight;
+    try {
+        const reply = await api(`/conversations/${id}/turns`, { method: "POST", body: formData });
+        if (active?.id === id && !chatView.hidden) {
+            pending.node.remove();
+            appendMessage("user", pending.question, [], reply.attachments);
+            appendMessage("assistant", reply.answer, reply.sources, [], reply.cached, reply.read_documents, reply);
             questionInput.value = "";
             attachments = [];
             renderAttachments();
             conversation.scrollTop = conversation.scrollHeight;
-        } catch (error) {
-            pending.remove();
-            $("#welcome").hidden = messages.childElementCount > 0;
-            throw error;
         }
-    }, attachments.length ? "Đang đọc tài liệu và xử lý tin nhắn…" : "Đang xử lý tin nhắn…").then(() => questionInput.focus());
+    } catch (error) {
+        if (active?.id === id && !chatView.hidden) {
+            pending.node.remove();
+            $("#welcome").hidden = messages.childElementCount > 0;
+            chatError.textContent = error.message;
+        }
+    } finally {
+        pendingTurns.delete(id);
+        syncControls();
+        if (active?.id === id && !chatView.hidden) {
+            waiting.textContent = "";
+            if (!busy) questionInput.focus();
+        }
+    }
 });
 
 $("#attach-file").addEventListener("click", () => documentInput.click());
@@ -287,13 +358,75 @@ $("#delete-conversation").addEventListener("click", () => {
 function memoryMetadata(item) {
     const kind = item.kind === "document" ? "Tài liệu" : "Ghi chú hội thoại";
     const date = new Date(item.created_at.replace(" ", "T") + "Z");
-    const status = item.status === "needs_review" ? "Cần kiểm tra" : "Đã học";
-    return `${kind} · ${status} · ${date.toLocaleString("vi-VN")}`;
+    const labels = { ready: "Đã lập chỉ mục", indexing: "Đang lập chỉ mục", pending: "Chờ lập chỉ mục",
+        unavailable: "Chỉ mục không khả dụng", needs_review: "Chỉ mục bị vô hiệu hóa" };
+    const snapshot = { ready: "JSON đã xuất", error: "Lỗi xuất JSON", pending: "JSON chờ đồng bộ" };
+    const content = item.status === "needs_review" ? "Nội dung cần kiểm tra" : "Đã học";
+    return [kind, content, date.toLocaleString("vi-VN"), `${item.chunk_count ?? item.chunks?.length ?? 0} đoạn`,
+        labels[item.index_status], snapshot[item.snapshot_status], item.metadata?.domain, item.metadata?.topics?.join(", "),
+        item.metadata?.document_type, item.metadata?.keywords?.join(", ")].filter(Boolean).join(" · ");
 }
 
-async function showMemoryItem(id) {
+function renderIndexDetails(panel, item) {
+    const fields = [];
+    if (item.kind === "document") {
+        fields.push(["Lĩnh vực", item.metadata?.domain], ["Chủ đề", item.metadata?.topics?.join(", ")],
+            ["Loại tài liệu", item.metadata?.document_type], ["Từ khóa", item.metadata?.keywords?.join(", ")]);
+    }
+    if (item.total_chunks) fields.push(["Chỉ mục ngữ nghĩa", `${item.indexed_chunks}/${item.total_chunks} đoạn · ChromaDB`]);
+    const details = element("dl", "", "memory-meta");
+    for (const [label, value] of fields) {
+        details.append(element("dt", label), element("dd", value || (item.metadata ? "Chưa xác định" : "Chờ phân loại")));
+    }
+    panel.replaceChildren(details);
+    for (const message of [item.index_error, item.classification_error].filter(Boolean)) {
+        panel.append(element("p", message, "feedback"));
+    }
+}
+
+function pageLabel(item) {
+    return item.page_end > item.page ? `Trang ${item.page}–${item.page_end}` : `Trang ${item.page}`;
+}
+
+function disclosure(title, key, className = "memory-part") {
+    const panel = element("details", "", className);
+    panel.dataset.memorySection = key;
+    panel.append(element("summary", title));
+    return panel;
+}
+
+function memoryText(text) {
+    const view = element("pre", text, "document-text");
+    view.tabIndex = 0;
+    return view;
+}
+
+function loadMemoryData(panel, path, format) {
+    const view = memoryText("");
+    panel.append(view);
+    panel.addEventListener("toggle", async () => {
+        if (!panel.open || panel.dataset.loading === "true" || panel.dataset.loaded === "true") return;
+        panel.dataset.loading = "true";
+        view.textContent = "Đang tải…";
+        try {
+            view.textContent = format(await api(path));
+            panel.dataset.loaded = "true";
+        } catch (error) {
+            view.textContent = error.message;
+        } finally {
+            delete panel.dataset.loading;
+        }
+    });
+}
+
+async function showMemoryItem(id, refresh = false) {
     const item = await api(`/memory/${id}`);
     const detail = $("#memory-detail");
+    if (refresh && (memoryView.hidden || detail.dataset.memoryId !== String(id))) return;
+    const open = refresh ? new Set([...detail.querySelectorAll("details[open][data-memory-section]")]
+        .map((panel) => panel.dataset.memorySection)) : new Set();
+    detail.dataset.memoryId = String(id);
+    detail.dataset.snapshotState = `${item.snapshot_revision}:${item.snapshot_status}:${item.snapshot_retry_at ?? ""}`;
     const remove = element("button", "Xóa mục này", "quiet danger");
     remove.type = "button";
     remove.addEventListener("click", () => {
@@ -305,56 +438,182 @@ async function showMemoryItem(id) {
         }
     });
     detail.replaceChildren(element("h3", item.source), element("p", memoryMetadata(item), "memory-meta"), remove);
+    const indexDetails = element("section", "", "memory-index-details");
+    renderIndexDetails(indexDetails, item);
+    detail.append(indexDetails);
     if (item.can_reprocess) {
         const retry = element("button", "Xử lý lại tài liệu", "quiet");
         retry.type = "button";
-        retry.addEventListener("click", () => runAction(async () => {
+        retry.dataset.reprocessId = String(id);
+        retry.disabled = busy || reprocessing.has(retry.dataset.reprocessId);
+        retry.addEventListener("click", async () => {
+            reprocessing.add(retry.dataset.reprocessId);
+            syncControls();
             memoryFeedback.textContent = "Đang đọc lại tệp gốc…";
-            const result = await api(`/memory/${id}/reprocess`, { method: "POST" });
-            await renderMemory();
-            await showMemoryItem(id);
-            memoryFeedback.textContent = result.status === "learned"
-                ? "Đã xử lý lại tài liệu."
-                : "Giữ bản trích xuất cũ. Tài liệu cần kiểm tra.";
-        }));
+            try {
+                const result = await api(`/memory/${id}/reprocess`, { method: "POST" });
+                const row = $("#memory-list").querySelector(`[data-id="${id}"] .memory-meta`);
+                if (row) row.textContent = memoryMetadata(result);
+                if (!memoryView.hidden && detail.dataset.memoryId === String(id)) {
+                    await showMemoryItem(id);
+                    memoryFeedback.textContent = result.status === "learned"
+                        ? (result.index_status === "ready" ? "Đã xử lý lại tài liệu." : "Đã đọc lại tài liệu. Chỉ mục ngữ nghĩa đang cập nhật.")
+                        : "Giữ bản trích xuất cũ. Tài liệu cần kiểm tra.";
+                }
+            } catch (error) {
+                if (!memoryView.hidden) memoryFeedback.textContent = error.message;
+            } finally {
+                reprocessing.delete(retry.dataset.reprocessId);
+                syncControls();
+            }
+        });
         detail.append(retry);
     }
     if (item.review_reason) detail.append(element("p", item.review_reason, "memory-meta"));
-    if (item.pages?.length) {
+    const original = disclosure("Tệp gốc và vị trí lưu", "original");
+    for (const document of item.documents) {
+        const link = element("a", document.filename);
+        link.href = document.url;
+        const row = element("p");
+        row.append(link, element("span", ` · Bản ${document.revision} · ${document.byte_size} byte`),
+            element("span", document.path, "memory-meta"));
+        original.append(row);
+    }
+    if (!item.documents.length) original.append(element("p", "Mục này không có tệp gốc.", "memory-meta"));
+    for (const [label, path] of Object.entries({ SQLite: item.storage.sqlite, ChromaDB: item.storage.chroma,
+        "JSON snapshot": item.storage.snapshots })) {
+        original.append(element("p", `${label} · ${path}`, "memory-meta"));
+    }
+    detail.append(original);
+    const extraction = disclosure("Văn bản trích xuất và kiểm tra OCR", "extraction");
+    if (item.extraction_method) {
+        extraction.append(element("p", `Phương pháp · ${item.extraction_method}`, "memory-meta"));
+    }
+    for (const [label, pages] of [["Bản trích xuất đã lưu", item.pages], ["Lần xử lý cần kiểm tra", item.review_pages]]) {
+        if (!pages?.length) continue;
+        extraction.append(element("p", label, "memory-meta"));
         const methods = element("ul");
-        for (const page of item.pages) {
+        for (const page of pages) {
             const note = page.warning || page.layout_warning;
             const tables = page.tables ? ` · ${page.tables} bảng` : "";
-            methods.append(element("li", `Trang ${page.page} · ${page.method}${tables}${note ? ` · ${note}` : ""}`));
+            const status = page.status === "blank" ? "Trống" : page.warning ? "Cần kiểm tra" : "Đạt kiểm tra tự động";
+            methods.append(element("li", `Trang ${page.page} · ${page.method} · ${status}${tables}${note ? ` · ${note}` : ""}`));
         }
-        detail.append(methods);
+        extraction.append(methods);
     }
-    if (item.extracted_text !== null && item.extracted_text !== undefined) {
-        const text = element("pre", item.extracted_text, "document-text");
-        text.tabIndex = 0;
-        detail.append(text);
-    } else {
-        for (const chunk of item.chunks) {
-            const section = element("section");
-            if (chunk.page) section.append(element("strong", `Trang ${chunk.page}`, "memory-meta"));
-            section.append(element("p", chunk.text));
-            detail.append(section);
+    if (item.extracted_text !== null) extraction.append(memoryText(item.extracted_text));
+    else extraction.append(element("p", "Không có văn bản trích xuất từ tệp.", "memory-meta"));
+    detail.append(extraction);
+    const chunks = disclosure(`Đoạn kiến thức (${item.chunks.length})`, "chunks");
+    for (const chunk of item.chunks) {
+        const page = chunk.page ? ` · ${pageLabel(chunk)}` : "";
+        const panel = disclosure(`Đoạn ${chunk.order} · ID ${chunk.id}${page}`, `chunk-${chunk.id}`, "source");
+        if (chunk.context) panel.append(element("p", chunk.context, "memory-meta"));
+        if (chunk.original_url) {
+            const link = element("a", "Tệp gốc", "memory-meta");
+            link.href = chunk.original_url;
+            panel.append(link);
         }
+        panel.append(memoryText(chunk.text));
+        if (chunk.embedding) {
+            const info = chunk.embedding;
+            const vector = disclosure("Embedding và giá trị vector", `vector-${chunk.id}`, "source");
+            vector.append(element("p", [info.model_version, info.dimensions && `${info.dimensions} chiều`,
+                `ID ChromaDB · ${info.vector_id}`, `SHA-256 đầu vào · ${info.input_sha256}`].filter(Boolean).join("\n"),
+                "embedding-info"));
+            loadMemoryData(vector, `/memory/${id}/chunks/${chunk.id}/embedding`,
+                (result) => JSON.stringify(result.vector, null, 2));
+            panel.append(vector);
+        } else panel.append(element("p", "Chưa có liên kết vector.", "memory-meta"));
+        chunks.append(panel);
+    }
+    detail.append(chunks);
+    const snapshot = disclosure("JSON snapshot", "snapshot");
+    if (item.snapshot_status === "ready") {
+        const path = `/memory/${id}/snapshot`;
+        const link = element("a", "Mở JSON trong thẻ mới");
+        link.href = `/api${path}`;
+        link.target = "_blank";
+        link.rel = "noopener";
+        snapshot.append(link, element("p", item.snapshot_path, "memory-meta"));
+        loadMemoryData(snapshot, path, (result) => JSON.stringify(result, null, 2));
+    } else {
+        snapshot.append(element("p", item.snapshot_error || "Đang chờ đồng bộ bản xuất hiện hành.", "memory-meta"));
+        if (item.snapshot_retry_at) {
+            const retryTime = new Date(item.snapshot_retry_at * 1000).toLocaleTimeString("vi-VN");
+            snapshot.append(element("p", `Thử lại tự động từ ${retryTime} · Lần lỗi ${item.snapshot_attempts}`, "memory-meta"));
+        }
+        if (item.snapshot_status === "error") {
+            const retry = element("button", "Thử xuất lại JSON", "quiet");
+            retry.type = "button";
+            retry.addEventListener("click", () => runAction(async () => {
+                await api(`/memory/${id}/snapshot`, { method: "POST" });
+                await showMemoryItem(id, true);
+            }));
+            snapshot.append(retry);
+        }
+    }
+    detail.append(snapshot);
+    for (const panel of detail.querySelectorAll("details[data-memory-section]")) {
+        if (open.has(panel.dataset.memorySection)) panel.open = true;
     }
     for (const button of $("#memory-list").querySelectorAll("button")) {
         button.setAttribute("aria-current", String(button.dataset.id === String(id)));
     }
 }
 
-async function renderMemory() {
+setInterval(async () => {
+    if (memoryView.hidden || busy) return;
+    const query = memoryQuery;
+    try {
+        const items = await api(`/memory?q=${encodeURIComponent(query)}`);
+        if (memoryView.hidden || busy || query !== memoryQuery) return;
+        const detail = $("#memory-detail");
+        const visibleIds = [...$("#memory-list").querySelectorAll("[data-id]")].map((row) => row.dataset.id);
+        if (visibleIds.join(",") !== items.map((item) => item.id).join(",")) {
+            await renderMemory(items, detail.dataset.memoryId);
+            return;
+        }
+        for (const item of items) {
+            const row = $("#memory-list").querySelector(`[data-id="${item.id}"] .memory-meta`);
+            if (row) row.textContent = memoryMetadata(item);
+            if (detail.dataset.memoryId === String(item.id)) {
+                detail.querySelector(":scope > .memory-meta").textContent = memoryMetadata(item);
+                renderIndexDetails(detail.querySelector(".memory-index-details"), item);
+                if (detail.dataset.snapshotState !== `${item.snapshot_revision}:${item.snapshot_status}:${item.snapshot_retry_at ?? ""}`) {
+                    const snapshot = detail.querySelector('[data-memory-section="snapshot"]');
+                    if (snapshot) {
+                        snapshot.querySelector("a")?.remove();
+                        const previous = snapshot.querySelector("pre");
+                        if (previous) previous.textContent = "Đang cập nhật JSON snapshot…";
+                    }
+                    await showMemoryItem(item.id, true);
+                }
+            }
+        }
+    } catch (error) {
+        if (!memoryView.hidden) memoryFeedback.textContent = error.message;
+    }
+}, 3000);
+
+async function renderMemory(items, selectedId) {
     const list = $("#memory-list");
-    const query = $("#memory-search").value.trim();
-    const items = await api(`/memory?q=${encodeURIComponent(query)}`);
+    if (!items) {
+        const query = $("#memory-search").value.trim();
+        items = await api(`/memory?q=${encodeURIComponent(query)}`);
+        memoryQuery = query;
+    }
     list.replaceChildren();
-    $("#memory-detail").replaceChildren();
-    $("#clear-memory").hidden = query.length > 0;
+    const detail = $("#memory-detail");
+    const selected = items.find((item) => String(item.id) === selectedId);
+    if (!selected) {
+        detail.replaceChildren();
+        delete detail.dataset.memoryId;
+    }
+    $("#clear-memory").hidden = memoryQuery.length > 0;
     if (!items.length) {
-        list.textContent = query ? "Không tìm thấy mục phù hợp." : "Memory chưa có kiến thức.";
+        list.textContent = memoryQuery ? "Không tìm thấy mục phù hợp." : "Memory chưa có kiến thức.";
+        syncControls();
         return;
     }
     for (const item of items) {
@@ -365,7 +624,8 @@ async function renderMemory() {
         button.addEventListener("click", () => runAction(() => showMemoryItem(item.id)));
         list.append(button);
     }
-    await showMemoryItem(items[0].id);
+    await showMemoryItem((selected || items[0]).id, Boolean(selected));
+    syncControls();
 }
 
 memoryButton.addEventListener("click", () => runAction(async () => {
@@ -374,6 +634,8 @@ memoryButton.addEventListener("click", () => runAction(async () => {
         return;
     }
     memoryView.hidden = false;
+    rulesView.hidden = true;
+    rulesButton.removeAttribute("aria-current");
     chatView.hidden = true;
     $("#conversation-actions").hidden = true;
     $("#conversation-title").textContent = "Memory";
@@ -382,6 +644,102 @@ memoryButton.addEventListener("click", () => runAction(async () => {
     toggleSidebar(false);
     await renderMemory();
 }));
+
+const ruleKind = $("#rule-kind");
+const ruleTopic = $("#rule-topic");
+const ruleStyle = $("#rule-style");
+const ruleScope = $("#rule-scope");
+const ruleNames = { style: "Kiểu trình bày", block_topic: "Không trả lời", require_sources: "Bắt buộc nguồn" };
+
+function configureRuleForm() {
+    const style = ruleKind.value === "style";
+    $("#rule-topic-label").hidden = style;
+    $("#rule-style-label").hidden = !style;
+    ruleTopic.required = !style && ruleKind.value !== "require_sources";
+    ruleTopic.placeholder = ruleKind.value === "require_sources" ? "Để trống nếu áp dụng cho mọi chủ đề" : "Tên chủ đề";
+}
+
+function resetRuleForm(rule = null) {
+    editedRule = rule;
+    $("#rule-form").reset();
+    if (rule) {
+        ruleKind.value = rule.kind;
+        if (rule.kind === "style") ruleStyle.value = rule.value;
+        else ruleTopic.value = rule.value === "*" ? "" : rule.value;
+    }
+    ruleScope.options[1].disabled = !active;
+    ruleScope.value = rule?.conversation_id ? "conversation" : "global";
+    $("#rule-save").textContent = rule ? "Lưu thay đổi" : "Thêm quy tắc";
+    $("#rule-cancel").hidden = !rule;
+    configureRuleForm();
+}
+
+async function renderRules() {
+    const state = await api(`/rules${active ? `?conversation_id=${active.id}` : ""}`);
+    $("#system-rules").replaceChildren(...state.system.map(rule => element("li", rule.content)));
+    $("#dynamic-rules").replaceChildren(...state.dynamic.map(rule => {
+        const card = element("section", "", "memory-detail");
+        const scope = rule.conversation_id ? "Hội thoại đang chọn" : "Toàn ứng dụng";
+        card.append(element("h3", `#${rule.id} · ${ruleNames[rule.kind]}`), element("p", rule.original),
+            element("p", `${scope} · ${rule.active ? "Đang bật" : "Đã tắt"}`, "memory-meta"));
+        const actions = element("div", "", "actions");
+        const edit = element("button", "Sửa", "quiet");
+        edit.addEventListener("click", () => { resetRuleForm(rule); ruleKind.focus(); });
+        const toggle = element("button", rule.active ? "Tắt" : "Bật", "quiet");
+        toggle.addEventListener("click", () => runAction(async () => {
+            const { original,kind,value,conversation_id,version } = rule;
+            await api(`/rules/${rule.id}`,jsonOptions("PUT",{ original,kind,value,conversation_id,version,active:!rule.active }));
+            await renderRules();
+            resetRuleForm();
+            rulesFeedback.textContent = "Đã cập nhật quy tắc.";
+        }));
+        const remove = element("button", "Xóa", "quiet danger");
+        remove.addEventListener("click", () => {
+            if (window.confirm(`Xóa quy tắc #${rule.id}?`)) runAction(async () => {
+                await api(`/rules/${rule.id}?version=${rule.version}`,{method:"DELETE"});
+                await renderRules();
+                resetRuleForm();
+                rulesFeedback.textContent = "Đã xóa quy tắc.";
+            });
+        });
+        actions.append(edit,toggle,remove);
+        card.append(actions);
+        return card;
+    }));
+    if (!state.dynamic.length) $("#dynamic-rules").append(element("p", "Chưa có quy tắc động trong phạm vi này.", "feedback"));
+}
+
+rulesButton.addEventListener("click", () => runAction(async () => {
+    if (!rulesView.hidden) return openConversation(active?.id);
+    rulesView.hidden = false;
+    memoryView.hidden = chatView.hidden = true;
+    memoryButton.removeAttribute("aria-current");
+    rulesButton.setAttribute("aria-current", "page");
+    $("#conversation-actions").hidden = true;
+    $("#conversation-title").textContent = "Quy tắc";
+    renderConversations();
+    toggleSidebar(false);
+    resetRuleForm();
+    await renderRules();
+}));
+ruleKind.addEventListener("change", configureRuleForm);
+$("#rule-cancel").addEventListener("click", () => resetRuleForm());
+$("#rule-form").addEventListener("submit", event => {
+    event.preventDefault();
+    runAction(async () => {
+        rulesFeedback.textContent = "";
+        const kind = ruleKind.value;
+        const value = kind === "style" ? ruleStyle.value : ruleTopic.value.trim() || "*";
+        const display = kind === "style" ? ruleStyle.selectedOptions[0].textContent : value === "*" ? "Mọi chủ đề" : value;
+        const payload = { kind,value,original:`${ruleNames[kind]} · ${display}`,
+            conversation_id:ruleScope.value === "conversation" ? active.id : null,
+            active:editedRule ? Boolean(editedRule.active) : true,version:editedRule?.version ?? null };
+        await api(editedRule ? `/rules/${editedRule.id}` : "/rules",jsonOptions(editedRule ? "PUT" : "POST",payload));
+        await renderRules();
+        resetRuleForm();
+        rulesFeedback.textContent = "Đã lưu quy tắc.";
+    });
+});
 $("#memory-search-form").addEventListener("submit", (event) => {
     event.preventDefault();
     runAction(renderMemory);

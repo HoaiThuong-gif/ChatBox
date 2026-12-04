@@ -141,8 +141,20 @@ select, .memory-search input { border: 1px solid var(--line); border-radius: .5r
 .memory-item { display: block; width: 100%; text-align: left; padding: .55rem; border: 0; border-radius: .55rem; background: #fff; overflow-wrap: anywhere; }
 .memory-item:hover, .memory-item[aria-current="true"] { background: var(--accent-light); }
 .memory-meta { display: block; margin-top: .25rem; color: var(--muted); font-size: .875rem; }
+.memory-index-details dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
+.memory-index-details dd { margin: 0; overflow-wrap: anywhere; }
 .memory-detail h3 { margin-top: 0; overflow-wrap: anywhere; }
+.rule-form { display: grid; gap: .65rem; margin: .8rem 0; }
+.rule-form label { display: grid; gap: .25rem; }
+.rule-form input { width: 100%; padding: .45rem; border: 1px solid var(--line); border-radius: .45rem; }
+#dynamic-rules { display: grid; gap: .55rem; }
+#dynamic-rules .actions { margin-top: .5rem; flex-wrap: wrap; }
 .memory-detail section { margin-top: .85rem; padding: .65rem; background: var(--rail); border-radius: .55rem; }
+.memory-part { margin-top: .7rem; padding: .65rem; border: 1px solid var(--line); border-radius: .55rem; }
+.memory-part > summary, .evidence > summary { font-weight: 650; }
+.memory-part p, .embedding-info { overflow-wrap: anywhere; }
+.embedding-info { white-space: pre-line; }
+.evidence ul { padding-inline-start: 1.25rem; line-height: 1.5; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 47rem) {
     .workspace { grid-template-columns: minmax(0, 1fr); }

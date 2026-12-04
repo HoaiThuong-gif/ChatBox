@@ -2,8 +2,8 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.models.chat import DocumentChatResponse, DocumentSource
-from app.services.document_service import NO_EVIDENCE, normalized_words, search_terms
+from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding
+from app.services.document_service import NO_EVIDENCE, assess_evidence, conflicting_quantities, normalized_words, search_terms
 
 OPERATIONS = {
     "sum": r"\b(?:tinh tong|tong so|tong cong|cong lai)\b",
@@ -109,23 +109,40 @@ def numeric_evidence(candidates: list[DocumentSource]) -> DocumentChatResponse:
     if not facts:
         return DocumentChatResponse(answer=NO_EVIDENCE)
     if len(facts) > 1:
-        return DocumentChatResponse(answer="Có nhiều giá trị khác nhau cho vế này. Cần làm rõ điều kiện.",
-                                    sources=list(facts.values()))
+        sources = list(facts.values())
+        comparable = conflicting_quantities(sources, sources)
+        reply = DocumentChatResponse(answer="Có nhiều giá trị khác nhau cho vế này. Cần làm rõ điều kiện.",
+                                     sources=comparable or sources)
+        return assess_evidence(reply, "", "conflict" if comparable else "partial",
+                               "Các giá trị trái nhau trong cùng phạm vi." if comparable else
+                               "Chưa xác minh các giá trị cùng đơn vị và điều kiện áp dụng.")
     source = next(iter(facts.values()))
     return DocumentChatResponse(answer=source.excerpt, sources=[source])
 
 
 def combine_evidence(plan: Comparison, results: list[DocumentChatResponse]) -> DocumentChatResponse:
-    lines, sources, quantities = [], [], []
+    lines, sources, quantities, findings = [], [], [], []
     for index, result in enumerate(results, 1):
         lines.append(f"Nguồn cho vế {index}\n{result.answer or NO_EVIDENCE}")
         sources.extend(result.sources)
+        requirement = f"{plan.metric} — {plan.entities[index - 1]}"
+        if result.evidence:
+            findings.extend(item.model_copy(update={"requirement": requirement}) for item in result.evidence.findings)
+        else:
+            findings.append(EvidenceFinding(requirement=requirement, status="supported" if result.sources else "missing",
+                                            reason="Đoạn nguồn ghi trực tiếp giá trị." if result.sources else
+                                                   "Chưa xác minh được giá trị cho đối tượng này."))
         # Chỉ tính toán khi mỗi vế có đúng một giá trị được xác minh.
         values = {source_quantity(quote) for quote in result.answer.split("\n\n") if quote}
-        if len(values) == 1 and None not in values:
+        if len(values) == 1 and None not in values and (not result.evidence or result.evidence.status == "sufficient"):
             quantities.append(next(iter(values)))
     if plan.operation in {"sum", "average", "difference", "compare"}:
         calculation = quantity_answer(plan.operation, quantities)
         if calculation or plan.operation != "compare":
             lines.append(calculation or "Chưa đủ hai giá trị có đơn vị rõ ràng để tính.")
-    return DocumentChatResponse(answer="\n\n".join(lines), sources=sources)
+            findings.append(EvidenceFinding(requirement="Phép tính hoặc đối chiếu",
+                                            status="supported" if calculation else "missing",
+                                            reason="Đã đối chiếu hai giá trị cùng đơn vị bằng Decimal." if calculation else
+                                                   "Cần hai giá trị đã xác minh có cùng đơn vị."))
+    return DocumentChatResponse(answer="\n\n".join(lines), sources=sources,
+                                evidence=EvidenceAssessment.from_findings(findings))

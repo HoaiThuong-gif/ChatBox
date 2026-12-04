@@ -21,6 +21,7 @@ cd Chatbox
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ollama pull qwen2.5:3b
+ollama pull bge-m3
 ```
 
 ## 4. Chạy ứng dụng
