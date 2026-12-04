@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from app.controllers.auth_controller import get_current_user
 
 from app.models.chat import (
     ChatRequest, ChatResponse, Conversation, ConversationDetail, ConversationQuestion, CreateConversation,
@@ -21,10 +22,12 @@ from app.services.memory_service import MAX_FILES, document_answer, read_attachm
 from app.services.memory_snapshot import MemorySnapshots
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.storage_service import store_document
-from app.services.semantic_search import SemanticSearch
+from app.services.semantic_search import EmbeddingError, SemanticSearch
 from app.services.rules import AppliedRules, RuleInput, SYSTEM_RULES, one_turn
 from app.services.source_router import private_request
 from app.services.semantic_cache import SemanticCache
+from app.services.account_workspaces import AccountWorkspace
+from app.services.developer_debug import observe_turn
 
 # Đường dẫn tính từ mã nguồn giúp FastAPI tìm View mà không phụ thuộc thư mục làm việc.
 VIEWS_DIR = Path(__file__).resolve().parents[1] / "views"
@@ -35,20 +38,27 @@ ollama = OllamaService()
 reprocessing_workers = CapacityLimiter(2)
 
 
-def get_repository(request: Request) -> ChatRepository:
-    return request.app.state.repository
+def get_workspace(request: Request, user: dict = Depends(get_current_user)) -> AccountWorkspace:
+    return request.app.state.accounts.get(user["id"])
 
 
-def get_semantic(request: Request) -> SemanticSearch:
-    return request.app.state.semantic
+Workspace = Annotated[AccountWorkspace, Depends(get_workspace)]
 
 
-def get_snapshots(request: Request) -> MemorySnapshots:
-    return request.app.state.snapshots
+def get_repository(workspace: Workspace) -> ChatRepository:
+    return workspace.repository
 
 
-def get_semantic_cache(request: Request) -> SemanticCache:
-    return request.app.state.semantic_cache
+def get_semantic(workspace: Workspace) -> SemanticSearch:
+    return workspace.semantic
+
+
+def get_snapshots(workspace: Workspace) -> MemorySnapshots:
+    return workspace.snapshots
+
+
+def get_semantic_cache(workspace: Workspace) -> SemanticCache:
+    return workspace.cache
 
 
 Repository = Annotated[ChatRepository, Depends(get_repository)]
@@ -84,6 +94,8 @@ def require_local(request: Request) -> None:
 @router.get("/api/rules")
 def list_rules(request: Request, repo: Repository, conversation_id: int | None = None) -> dict:
     require_local(request)
+    if conversation_id is not None:
+        repo.get_chat_context(conversation_id)
     revision, rules = RuleRepository(repo).snapshot(conversation_id, include_inactive=True)
     return {"revision":revision,"system":[{"id":key,"content":text} for key,text in SYSTEM_RULES],"dynamic":rules}
 
@@ -128,7 +140,8 @@ def show_chat_page() -> HTMLResponse:
 
 
 @router.post("/api/chat", response_model=ChatResponse)
-def create_chat_reply(chat_request: ChatRequest, repo: Repository) -> ChatResponse:
+@observe_turn(local_configuration)
+def create_chat_reply(chat_request: ChatRequest, repo: Repository, request: Request) -> ChatResponse:
     # FastAPI chạy route đồng bộ trong luồng riêng vì urllib phải chờ Ollama trả lời.
     try:
         policy = AppliedRules(*RuleRepository(repo).snapshot(None))
@@ -152,11 +165,13 @@ def create_chat_reply(chat_request: ChatRequest, repo: Repository) -> ChatRespon
 
 
 @router.post("/api/documents/chat", response_model=DocumentChatResponse)
+@observe_turn(local_configuration)
 def create_document_reply(
     question: Annotated[str, Form(min_length=1, max_length=1500)],
     document: UploadedDocument,
     repo: Repository,
     semantic: Semantic,
+    request: Request,
 ) -> DocumentChatResponse:
     question = question.strip()
     if not question:
@@ -179,13 +194,16 @@ def create_document_reply(
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     try:
+        revision = MemoryRepository(repo).current_revision()
         answer = document_answer(question, attachment, ollama, semantic)
         if policy.topics(ollama,"\n".join([answer.answer, *(s.excerpt for s in answer.sources)]),"block_topic"):
             answer = DocumentChatResponse(answer="Câu trả lời chứa chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
                                           answer_origin="system")
         with repo.connect() as db:
             RuleRepository.check_revision(db,policy.revision)
-            MemoryRepository(repo).check_attachments(db,[attachment])
+            memory = MemoryRepository(repo)
+            memory.check_revision(db, revision)
+            memory.check_attachments(db,[attachment])
         return answer
     except OllamaError as error:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
@@ -222,6 +240,7 @@ def select_document(conversation_id: int, payload: SelectDocument, repo: Reposit
 
 
 @router.post("/api/conversations/{conversation_id}/messages", response_model=SavedReply)
+@observe_turn(local_configuration)
 def create_message(conversation_id: int, payload: ConversationQuestion, request: Request, repo: Repository,
                    semantic: Semantic, cache: Cache) -> SavedReply:
     try:
@@ -234,6 +253,7 @@ def create_message(conversation_id: int, payload: ConversationQuestion, request:
 
 
 @router.post("/api/conversations/{conversation_id}/turns", response_model=SavedReply)
+@observe_turn(local_configuration)
 def create_turn(
     conversation_id: int,
     request: Request,
@@ -269,7 +289,7 @@ def create_turn(
 def download_attachment(document_id: int, repo: Repository) -> FileResponse:
     with repo.connect() as db:
         document = repo.require_document(db, document_id)
-    path = repo.uploads / document["storage_name"]
+    path = repo.upload_path(document["storage_name"])
     if not path.is_file():
         raise RepositoryError("Không tìm thấy tệp gốc.")
     return FileResponse(path, filename=document["filename"], media_type="application/octet-stream")
@@ -349,26 +369,34 @@ def list_documents(repo: Repository) -> list[dict]:
 
 
 def save_upload(repo: ChatRepository, semantic: SemanticSearch, document: UploadFile,
-                document_id: int | None = None) -> dict:
+                document_id: int | None = None, *, independent: bool = False,
+                expected_revision: int | None = None) -> dict:
     filename, content = read_upload(document)
     try:
-        result = store_document(repo, filename, content, document_id, reuse=document_id is None)
+        result = store_document(repo, filename, content, document_id, reuse=document_id is None,
+                                independent=independent, semantic=semantic, expected_revision=expected_revision)
+        if result["operation"] == "replaced":
+            return dict(result, index_status="ready")
         _, counts = semantic.snapshot()
         state = semantic.item_status({"id": result["memory_id"],
                                       "status": "needs_review" if result["review_reason"] else "learned"}, counts)
         return dict(result, index_status=state["index_status"])
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    except (EmbeddingError, VectorStoreError) as error:
+        raise HTTPException(503, "Chỉ mục ngữ nghĩa chưa sẵn sàng. Tài liệu hiện hành được giữ nguyên.") from error
 
 
 @router.post("/api/documents", response_model=StoredDocument, status_code=201)
-def upload_document(document: UploadedDocument, repo: Repository, semantic: Semantic) -> dict:
-    return save_upload(repo, semantic, document)
+def upload_document(document: UploadedDocument, repo: Repository, semantic: Semantic,
+                    independent: Annotated[bool, Form()] = False) -> dict:
+    return save_upload(repo, semantic, document, independent=independent)
 
 
 @router.put("/api/documents/{document_id}", response_model=StoredDocument)
-def replace_document(document_id: int, document: UploadedDocument, repo: Repository, semantic: Semantic) -> dict:
-    return save_upload(repo, semantic, document, document_id)
+def replace_document(document_id: int, document: UploadedDocument, repo: Repository, semantic: Semantic,
+                     expected_revision: Annotated[int | None, Form(gt=0)] = None) -> dict:
+    return save_upload(repo, semantic, document, document_id, expected_revision=expected_revision)
 
 
 @router.delete("/api/documents/{document_id}", status_code=204)

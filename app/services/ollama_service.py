@@ -5,6 +5,8 @@ from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from app.services.developer_debug import observe_qwen
+
 from pydantic import ValidationError
 
 from app.models.chat import DocumentLabels, EvidenceReply, QuestionIntent, QuoteReview
@@ -158,6 +160,7 @@ class OllamaService:
         except ValidationError:
             return False
 
+    @observe_qwen
     def _chat(self, messages: list[dict], format_schema: dict | None = None) -> str:
         payload = {
             "model": OLLAMA_MODEL,

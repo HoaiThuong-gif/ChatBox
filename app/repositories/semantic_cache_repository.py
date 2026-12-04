@@ -2,7 +2,7 @@ import json
 
 from app.models.chat import DocumentChatResponse
 from app.repositories.chat_repository import ChatRepository
-from app.repositories.memory_repository import CHUNK_TEXT
+from app.repositories.memory_repository import ACTIVE_SOURCE, CHUNK_TEXT
 
 TTL = 7 * 24 * 60 * 60
 
@@ -12,9 +12,9 @@ def sources_live(db, reply: DocumentChatResponse, *, require_chunks: bool = Fals
         return False
     for source in reply.sources:
         if source.memory_id is not None:
-            item = db.execute("""SELECT i.processing_key FROM memory_items i
+            item = db.execute(f"""SELECT i.processing_key FROM memory_items i
                 LEFT JOIN document_texts d ON d.processing_key=i.processing_key WHERE i.id=?
-                AND i.review_reason IS NULL AND d.review_reason IS NULL""",(source.memory_id,)).fetchone()
+                AND i.review_reason IS NULL AND d.review_reason IS NULL AND {ACTIVE_SOURCE}""",(source.memory_id,)).fetchone()
             if item is None or item["processing_key"] != source.processing_key:
                 return False
         elif source.document_id is None or require_chunks:

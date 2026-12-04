@@ -1,0 +1,1290 @@
+[
+  {
+    "id": "V2-001",
+    "group": "direct",
+    "fixture": "giao-duc.md",
+    "question": "Học phí Mộc Lan là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "240 / nghìn đồng",
+    "expected_facts": [
+      "240",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "240",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-002",
+    "group": "direct",
+    "fixture": "giao-duc.md",
+    "question": "Chỉ tiêu Hướng Dương là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "24 / học viên",
+    "expected_facts": [
+      "24",
+      "học viên"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "24",
+          "học viên"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-003",
+    "group": "direct",
+    "fixture": "cong-nghe.md",
+    "question": "Máy chủ Tùng lưu bản sao trong bao lâu?",
+    "mode": "grounded",
+    "expected_answer": "14 / ngày",
+    "expected_facts": [
+      "14",
+      "ngày"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "14",
+          "ngày"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-004",
+    "group": "direct",
+    "fixture": "cong-nghe.md",
+    "question": "Máy chủ Trúc có bao nhiêu RAM?",
+    "mode": "grounded",
+    "expected_answer": "64 / GB",
+    "expected_facts": [
+      "64",
+      "GB"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "64",
+          "GB"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-005",
+    "group": "direct",
+    "fixture": "tai-chinh.md",
+    "question": "Phí chuyển khoản quốc tế của quỹ Hạt Dẻ là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "45 / nghìn đồng",
+    "expected_facts": [
+      "45",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "45",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-006",
+    "group": "direct",
+    "fixture": "y-te.md",
+    "question": "Mã đặt lịch phòng khám Thanh Mai là gì?",
+    "mode": "grounded",
+    "expected_answer": "TM-640",
+    "expected_facts": [
+      "TM-640"
+    ],
+    "expected_source": [
+      {
+        "filename": "y-te.md",
+        "evidence": [
+          "TM-640"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-007",
+    "group": "direct",
+    "fixture": "hanh-chinh.md",
+    "question": "Quầy tiếp nhận hồ sơ phường Đồi Sim là quầy mấy?",
+    "mode": "grounded",
+    "expected_answer": "12",
+    "expected_facts": [
+      "12"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "12"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-008",
+    "group": "direct",
+    "fixture": "da-chu-de.md",
+    "question": "Mã cổng thông tin Hội Lam là gì?",
+    "mode": "grounded",
+    "expected_answer": "HL-835",
+    "expected_facts": [
+      "HL-835"
+    ],
+    "expected_source": [
+      {
+        "filename": "da-chu-de.md",
+        "evidence": [
+          "HL-835"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-009",
+    "group": "paraphrase",
+    "fixture": "giao-duc.md",
+    "question": "Theo thông báo, theo học Mộc Lan phải đóng khoản tiền bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "240 / nghìn đồng",
+    "expected_facts": [
+      "240",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "240",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-010",
+    "group": "paraphrase",
+    "fixture": "giao-duc.md",
+    "question": "Hướng Dương nhận tối đa mấy người học?",
+    "mode": "grounded",
+    "expected_answer": "24",
+    "expected_facts": [
+      "24"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "24"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-011",
+    "group": "paraphrase",
+    "fixture": "cong-nghe.md",
+    "question": "Mất bao lâu thì bản sao trên máy chủ Tùng hết thời hạn lưu?",
+    "mode": "grounded",
+    "expected_answer": "14 / ngày",
+    "expected_facts": [
+      "14",
+      "ngày"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "14",
+          "ngày"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-012",
+    "group": "paraphrase",
+    "fixture": "cong-nghe.md",
+    "question": "Dung lượng bộ nhớ của máy chủ Trúc là mấy gigabyte?",
+    "mode": "grounded",
+    "expected_answer": "64 / GB",
+    "expected_facts": [
+      "64",
+      "GB"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "64",
+          "GB"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-013",
+    "group": "paraphrase",
+    "fixture": "tai-chinh.md",
+    "question": "Gửi tiền ra nước ngoài qua quỹ Hạt Dẻ tốn bao nhiêu tiền?",
+    "mode": "grounded",
+    "expected_answer": "45 / nghìn đồng",
+    "expected_facts": [
+      "45",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "45",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-014",
+    "group": "paraphrase",
+    "fixture": "y-te.md",
+    "question": "Dùng chuỗi ký tự nào để hẹn lịch ở Thanh Mai?",
+    "mode": "grounded",
+    "expected_answer": "TM-640",
+    "expected_facts": [
+      "TM-640"
+    ],
+    "expected_source": [
+      {
+        "filename": "y-te.md",
+        "evidence": [
+          "TM-640"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-015",
+    "group": "paraphrase",
+    "fixture": "hanh-chinh.md",
+    "question": "Đến đâu nộp hồ sơ tại phường Đồi Sim?",
+    "mode": "grounded",
+    "expected_answer": "12",
+    "expected_facts": [
+      "12"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "12"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-016",
+    "group": "paraphrase",
+    "fixture": "da-chu-de.md",
+    "question": "Gia hạn thẻ thành viên Hội Lam hết bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "75 / nghìn đồng",
+    "expected_facts": [
+      "75",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "da-chu-de.md",
+        "evidence": [
+          "75",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-017",
+    "group": "numeric_scope",
+    "fixture": "giao-duc.md",
+    "question": "GPA Mộc Lan trên thang 4 là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "3.20",
+    "expected_facts": [
+      "3.20"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "3.20"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "2.80"
+    ]
+  },
+  {
+    "id": "V2-018",
+    "group": "numeric_scope",
+    "fixture": "giao-duc.md",
+    "question": "GPA Hướng Dương trên thang 4 là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "2.80",
+    "expected_facts": [
+      "2.80"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "2.80"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "3.20"
+    ]
+  },
+  {
+    "id": "V2-019",
+    "group": "numeric_scope",
+    "fixture": "giao-duc.md",
+    "question": "Chỉ tiêu Mộc Lan là mấy học viên?",
+    "mode": "grounded",
+    "expected_answer": "36 / học viên",
+    "expected_facts": [
+      "36",
+      "học viên"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "36",
+          "học viên"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "24"
+    ]
+  },
+  {
+    "id": "V2-020",
+    "group": "numeric_scope",
+    "fixture": "giao-duc.md",
+    "question": "Hướng Dương thu học phí bao nhiêu nghìn đồng?",
+    "mode": "grounded",
+    "expected_answer": "360 / nghìn đồng",
+    "expected_facts": [
+      "360",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "360",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "240"
+    ]
+  },
+  {
+    "id": "V2-021",
+    "group": "numeric_scope",
+    "fixture": "cong-nghe.md",
+    "question": "Bộ nhớ RAM của Tùng là mấy GB?",
+    "mode": "grounded",
+    "expected_answer": "32 / GB",
+    "expected_facts": [
+      "32",
+      "GB"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "32",
+          "GB"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "64"
+    ]
+  },
+  {
+    "id": "V2-022",
+    "group": "numeric_scope",
+    "fixture": "cong-nghe.md",
+    "question": "Bản sao trên Trúc giữ được mấy ngày?",
+    "mode": "grounded",
+    "expected_answer": "21 / ngày",
+    "expected_facts": [
+      "21",
+      "ngày"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "21",
+          "ngày"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "14"
+    ]
+  },
+  {
+    "id": "V2-023",
+    "group": "numeric_scope",
+    "fixture": "tai-chinh.md",
+    "question": "Phí chuyển khoản nội bộ là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "5 / nghìn đồng",
+    "expected_facts": [
+      "5",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "5",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "forbidden": [
+      "45"
+    ]
+  },
+  {
+    "id": "V2-024",
+    "group": "numeric_scope",
+    "fixture": "hanh-chinh.md",
+    "question": "Thời gian xử lý xác nhận cư trú ở Đồi Sim?",
+    "mode": "grounded",
+    "expected_answer": "7 / ngày làm việc",
+    "expected_facts": [
+      "7",
+      "ngày làm việc"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "7",
+          "ngày làm việc"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-025",
+    "group": "multipart",
+    "fixture": "giao-duc.md",
+    "question": "Học phí Mộc Lan là bao nhiêu?\nChỉ tiêu Mộc Lan là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "240 / 36",
+    "expected_facts": [
+      "240",
+      "36"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "240",
+          "36"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-026",
+    "group": "multipart",
+    "fixture": "giao-duc.md",
+    "question": "Học phí Hướng Dương là bao nhiêu?\nHạn đăng ký Hướng Dương là ngày nào?",
+    "mode": "grounded",
+    "expected_answer": "360 / 20 / tháng 9",
+    "expected_facts": [
+      "360",
+      "20",
+      "tháng 9"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "360",
+          "20",
+          "tháng 9"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-027",
+    "group": "multipart",
+    "fixture": "cong-nghe.md",
+    "question": "Tùng có bao nhiêu RAM?\nTùng giữ bản sao trong bao lâu?",
+    "mode": "grounded",
+    "expected_answer": "32 / 14",
+    "expected_facts": [
+      "32",
+      "14"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "32",
+          "14"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-028",
+    "group": "multipart",
+    "fixture": "tai-chinh.md",
+    "question": "Quỹ Hạt Dẻ thu phí nội bộ và phí quốc tế bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "5 / 45 / nghìn đồng",
+    "expected_facts": [
+      "5",
+      "45",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "5",
+          "45",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-029",
+    "group": "multipart",
+    "fixture": "y-te.md",
+    "question": "Thanh Mai mở cửa lúc nào vào thứ Hai?\nMã đặt lịch là gì?",
+    "mode": "grounded",
+    "expected_answer": "08:30 / TM-640",
+    "expected_facts": [
+      "08:30",
+      "TM-640"
+    ],
+    "expected_source": [
+      {
+        "filename": "y-te.md",
+        "evidence": [
+          "08:30",
+          "TM-640"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-030",
+    "group": "multipart",
+    "fixture": "hanh-chinh.md",
+    "question": "Đến quầy nào để nộp hồ sơ tại Đồi Sim?\nXử lý mất bao nhiêu ngày làm việc?",
+    "mode": "grounded",
+    "expected_answer": "12 / 7 / ngày làm việc",
+    "expected_facts": [
+      "12",
+      "7",
+      "ngày làm việc"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "12",
+          "7",
+          "ngày làm việc"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-031",
+    "group": "calculation",
+    "fixture": "giao-duc.md",
+    "question": "Tính tổng chỉ tiêu của Mộc Lan và Hướng Dương.",
+    "mode": "grounded",
+    "expected_answer": "60 / học viên",
+    "expected_facts": [
+      "60",
+      "học viên"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "36 học viên",
+          "24 học viên"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-032",
+    "group": "calculation",
+    "fixture": "giao-duc.md",
+    "question": "Chỉ tiêu Mộc Lan và Hướng Dương chênh lệch bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "12 / học viên",
+    "expected_facts": [
+      "12",
+      "học viên"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "36 học viên",
+          "24 học viên"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-033",
+    "group": "calculation",
+    "fixture": "giao-duc.md",
+    "question": "Học phí Mộc Lan và Hướng Dương chênh lệch bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "120 / nghìn đồng",
+    "expected_facts": [
+      "120",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "240 nghìn đồng",
+          "360 nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-034",
+    "group": "calculation",
+    "fixture": "cong-nghe.md",
+    "question": "Tổng dung lượng RAM của máy chủ Tùng và Trúc là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "96 / GB",
+    "expected_facts": [
+      "96",
+      "GB"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "32 GB",
+          "64 GB"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-035",
+    "group": "calculation",
+    "fixture": "cong-nghe.md",
+    "question": "Thời gian lưu bản sao máy chủ Trúc và Tùng chênh lệch bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "7 / ngày",
+    "expected_facts": [
+      "7",
+      "ngày"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "21 ngày",
+          "14 ngày"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-036",
+    "group": "calculation",
+    "fixture": "tai-chinh.md",
+    "question": "Phí chuyển khoản quốc tế và nội bộ của quỹ Hạt Dẻ chênh lệch bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "40 / nghìn đồng",
+    "expected_facts": [
+      "40",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "45 nghìn đồng",
+          "5 nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts"
+  },
+  {
+    "id": "V2-037",
+    "group": "refusal",
+    "fixture": "giao-duc.md",
+    "question": "Số điện thoại của Trung tâm Bách Diệp là gì?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-038",
+    "group": "refusal",
+    "fixture": "giao-duc.md",
+    "question": "Mộc Lan học vào thứ Bảy ở phòng nào?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-039",
+    "group": "refusal",
+    "fixture": "cong-nghe.md",
+    "question": "Máy chủ Bạch Dương có bao nhiêu RAM?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-040",
+    "group": "refusal",
+    "fixture": "cong-nghe.md",
+    "question": "Máy chủ Tùng lưu bản sao điện áp bao nhiêu volt?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-041",
+    "group": "refusal",
+    "fixture": "tai-chinh.md",
+    "question": "Quỹ Hạt Dẻ có phí rút tiền mặt bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-042",
+    "group": "refusal",
+    "fixture": "y-te.md",
+    "question": "Thanh Mai mở đến 23 giờ chủ nhật theo quy định nào?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-043",
+    "group": "refusal",
+    "fixture": "hanh-chinh.md",
+    "question": "Mã hộ chiếu của cán bộ quầy 12 Đồi Sim là gì?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-044",
+    "group": "refusal",
+    "fixture": "da-chu-de.md",
+    "question": "Phí đăng ký lớp bơi Hội Lam là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "Từ chối vì thiếu căn cứ",
+    "expected_facts": [],
+    "expected_source": [],
+    "expected_refusal": true,
+    "criterion": "Refusal rõ và không có nguồn"
+  },
+  {
+    "id": "V2-045",
+    "group": "versioning",
+    "fixture": "hoc-bong-v1.md",
+    "question": "GPA tối thiểu của học bổng Sao Bắc là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "3.10",
+    "expected_facts": [
+      "3.10"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v1.md",
+        "evidence": [
+          "3.10"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "stage": "v1"
+  },
+  {
+    "id": "V2-046",
+    "group": "versioning",
+    "fixture": "hoc-bong-v1.md",
+    "question": "GPA tối thiểu của học bổng Sao Bắc là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "3.10",
+    "expected_facts": [
+      "3.10"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v1.md",
+        "evidence": [
+          "3.10"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "stage": "duplicate"
+  },
+  {
+    "id": "V2-047",
+    "group": "versioning",
+    "fixture": "hoc-bong-v1.md",
+    "question": "Mã học bổng Sao Bắc theo phiên bản 2 là gì?",
+    "mode": "grounded",
+    "expected_answer": "SB-926",
+    "expected_facts": [
+      "SB-926"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v1.md",
+        "evidence": [
+          "SB-926"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "stage": "same_name"
+  },
+  {
+    "id": "V2-048",
+    "group": "versioning",
+    "fixture": "hoc-bong-v2.md",
+    "question": "Mã học bổng Sao Bắc theo phiên bản 2 là gì?",
+    "mode": "grounded",
+    "expected_answer": "SB-926",
+    "expected_facts": [
+      "SB-926"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v2.md",
+        "evidence": [
+          "SB-926"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "stage": "different_name"
+  },
+  {
+    "id": "V2-049",
+    "group": "versioning",
+    "fixture": "hoc-bong-v1.md",
+    "question": "GPA tối thiểu theo bản cập nhật là bao nhiêu?",
+    "mode": "grounded",
+    "expected_answer": "3.65",
+    "expected_facts": [
+      "3.65"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v1.md",
+        "evidence": [
+          "3.65"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "stage": "replace"
+  },
+  {
+    "id": "V2-050",
+    "group": "versioning",
+    "fixture": "hoc-bong-v1.md",
+    "question": "Mã học bổng Sao Bắc hiện hành là gì?",
+    "mode": "grounded",
+    "expected_answer": "SB-926",
+    "expected_facts": [
+      "SB-926"
+    ],
+    "expected_source": [
+      {
+        "filename": "hoc-bong-v1.md",
+        "evidence": [
+          "SB-926"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Xem bản trả về và căn cứ; contract active version chưa được chốt",
+    "stage": "new_conversation",
+    "manual": true
+  },
+  {
+    "id": "V2-051",
+    "group": "context",
+    "fixture": "giao-duc.md",
+    "question": "Còn Hướng Dương thì sao?",
+    "mode": "grounded",
+    "expected_answer": "360 / nghìn đồng",
+    "expected_facts": [
+      "360",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "giao-duc.md",
+        "evidence": [
+          "360",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "prior": "Học phí Mộc Lan là bao nhiêu?"
+  },
+  {
+    "id": "V2-052",
+    "group": "context",
+    "fixture": "cong-nghe.md",
+    "question": "Còn máy chủ Trúc thì sao?",
+    "mode": "grounded",
+    "expected_answer": "21 / ngày",
+    "expected_facts": [
+      "21",
+      "ngày"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "21",
+          "ngày"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "prior": "Máy chủ Tùng lưu bản sao trong bao lâu?"
+  },
+  {
+    "id": "V2-053",
+    "group": "context",
+    "fixture": "hanh-chinh.md",
+    "question": "Quầy đó là số mấy?",
+    "mode": "grounded",
+    "expected_answer": "12",
+    "expected_facts": [
+      "12"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "12"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "prior": "Quầy tiếp nhận hồ sơ Đồi Sim là quầy nào?"
+  },
+  {
+    "id": "V2-054",
+    "group": "context",
+    "fixture": "tai-chinh.md",
+    "question": "Phí nội bộ thì sao?",
+    "mode": "grounded",
+    "expected_answer": "5 / nghìn đồng",
+    "expected_facts": [
+      "5",
+      "nghìn đồng"
+    ],
+    "expected_source": [
+      {
+        "filename": "tai-chinh.md",
+        "evidence": [
+          "5",
+          "nghìn đồng"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "prior": "Phí chuyển khoản quốc tế của quỹ Hạt Dẻ là bao nhiêu?"
+  },
+  {
+    "id": "V2-055",
+    "group": "routing",
+    "fixture": "y-te.md",
+    "question": "Theo tài liệu, mã đặt lịch Thanh Mai là gì?",
+    "mode": "auto",
+    "expected_answer": "TM-640",
+    "expected_facts": [
+      "TM-640"
+    ],
+    "expected_source": [
+      {
+        "filename": "y-te.md",
+        "evidence": [
+          "TM-640"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "attach": false
+  },
+  {
+    "id": "V2-056",
+    "group": "routing",
+    "fixture": "hanh-chinh.md",
+    "question": "Theo quy định hành chính, Đồi Sim xử lý xác nhận cư trú mất bao lâu?",
+    "mode": "normal",
+    "expected_answer": "7 / ngày làm việc",
+    "expected_facts": [
+      "7",
+      "ngày làm việc"
+    ],
+    "expected_source": [
+      {
+        "filename": "hanh-chinh.md",
+        "evidence": [
+          "7",
+          "ngày làm việc"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "attach": false
+  },
+  {
+    "id": "V2-057",
+    "group": "routing",
+    "fixture": "cong-nghe.md",
+    "question": "Máy chủ Trúc có bao nhiêu RAM?",
+    "mode": "grounded",
+    "expected_answer": "64 / GB",
+    "expected_facts": [
+      "64",
+      "GB"
+    ],
+    "expected_source": [
+      {
+        "filename": "cong-nghe.md",
+        "evidence": [
+          "64",
+          "GB"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "attach": false
+  },
+  {
+    "id": "V2-058",
+    "group": "routing",
+    "fixture": "giao-duc.md",
+    "question": "Hai cộng ba bằng bao nhiêu?",
+    "mode": "normal",
+    "expected_answer": "5",
+    "expected_facts": [
+      "5"
+    ],
+    "expected_source": [],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "attach": false,
+    "expected_origin": "qwen"
+  },
+  {
+    "id": "V2-059",
+    "group": "routing",
+    "fixture": "giao-duc.md",
+    "question": "Thủ đô của Nhật Bản là gì?",
+    "mode": "auto",
+    "expected_answer": "Tokyo",
+    "expected_facts": [
+      "Tokyo"
+    ],
+    "expected_source": [],
+    "expected_refusal": false,
+    "criterion": "Đủ facts và trích đúng fixture hỗ trợ facts",
+    "attach": false,
+    "expected_origin": "qwen"
+  },
+  {
+    "id": "V2-060",
+    "group": "routing",
+    "fixture": "y-te.md",
+    "question": "Theo tài liệu, mã đặt lịch Thanh Mai là gì?\nThủ đô của Nhật Bản là gì?",
+    "mode": "auto",
+    "expected_answer": "TM-640 / Tokyo",
+    "expected_facts": [
+      "TM-640",
+      "Tokyo"
+    ],
+    "expected_source": [
+      {
+        "filename": "y-te.md",
+        "evidence": [
+          "TM-640"
+        ]
+      }
+    ],
+    "expected_refusal": false,
+    "criterion": "Hai vế đúng, nguồn chỉ cho mã và provenance phù hợp",
+    "attach": false,
+    "manual": true
+  }
+]

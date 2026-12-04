@@ -161,6 +161,7 @@ class SavedReply(DocumentChatResponse):
     attachments: list[MessageFile] = Field(default_factory=list)
     read_documents: list[DocumentRead] = Field(default_factory=list)
     indexing_documents: list[str] = Field(default_factory=list)
+    duplicate_documents: list[str] = Field(default_factory=list)
 
 
 class StoredDocument(BaseModel):
@@ -172,3 +173,4 @@ class StoredDocument(BaseModel):
     memory_id: int | None = None
     index_status: str | None = None
     review_reason: str | None = None
+    operation: Literal["created", "duplicate", "unchanged", "replaced"] | None = None

@@ -1,10 +1,12 @@
 import json
+import sqlite3
 from contextlib import nullcontext
 from threading import RLock
 
 from app.models.chat import DocumentChatResponse, DocumentRead
 from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.repositories.rule_repository import RuleRepository
+from app.services.developer_debug import bounded, message_saved
 
 memory_lock = RLock()
 # Tài liệu dùng chung văn bản với thư viện. Ghi chú vẫn có nội dung riêng.
@@ -12,6 +14,9 @@ CHUNK_TEXT = """CASE WHEN i.processing_key IS NULL THEN c.text
     ELSE json_extract(d.chunks_json, '$[' || c.chunk_position || '].text') END"""
 CHUNK_JSON = "json_extract(d.chunks_json, '$[' || c.chunk_position || ']')"
 CHUNK_PAGE_END = f"json_extract({CHUNK_JSON}, '$.page_end')"
+ACTIVE_SOURCE = """(i.kind = 'note' OR EXISTS (
+    SELECT 1 FROM documents active_doc WHERE active_doc.processing_key=i.processing_key
+))"""
 
 
 def fts_terms(words, operator: str) -> str:
@@ -49,12 +54,12 @@ class MemoryRepository:
     def get_item(self, memory_id: int, connection=None) -> dict:
         with (self.chat.connect() if connection is None else nullcontext(connection)) as db:
             row = db.execute(
-                """SELECT i.id, i.kind, i.source, i.created_at, i.review_reason, d.extracted_text, d.report_json,
+                f"""SELECT i.id, i.kind, i.source, i.created_at, i.review_reason, d.extracted_text, d.report_json,
                           i.review_report_json, i.processing_key, d.content_sha256, m.metadata_json,
                           e.revision AS snapshot_revision, e.exported_revision, e.error AS snapshot_error,
                           x.attempts AS snapshot_attempts, x.retry_at AS snapshot_retry_at,
                           x.reason AS snapshot_error_type,
-                          i.processing_key IS NOT NULL AS can_reprocess
+                          i.processing_key IS NOT NULL AND {ACTIVE_SOURCE} AS can_reprocess
                    FROM memory_items i LEFT JOIN document_texts d ON d.processing_key = i.processing_key
                    LEFT JOIN memory_labels m ON m.memory_id = i.id
                    JOIN memory_exports e ON e.memory_id = i.id
@@ -77,9 +82,8 @@ class MemoryRepository:
             item = dict(row, status="needs_review" if row["review_reason"] else "learned")
             item["documents"] = [dict(doc) for doc in db.execute(
                 """SELECT id, filename, revision, storage_name, byte_size FROM documents
-                   WHERE substr(processing_key, instr(processing_key, ':') + 1)
-                       = substr(?, instr(?, ':') + 1) ORDER BY id""",
-                (row["processing_key"], row["processing_key"]),
+                   WHERE processing_key = ? ORDER BY id""",
+                (row["processing_key"],),
             )]
             item["document_id"] = item["documents"][0]["id"] if item["documents"] else None
             item["metadata"] = json.loads(item.pop("metadata_json") or "null")
@@ -110,7 +114,7 @@ class MemoryRepository:
                    FROM ranked r JOIN memory_chunks c ON c.id = r.chunk_id
                    JOIN memory_items i ON i.id = c.memory_id
                    LEFT JOIN document_texts d ON d.processing_key = i.processing_key
-                   WHERE r.position <= 6 AND i.review_reason IS NULL AND d.review_reason IS NULL
+                   WHERE r.position <= 6 AND i.review_reason IS NULL AND d.review_reason IS NULL AND {ACTIVE_SOURCE}
                    AND (? IS NULL OR i.processing_key IN (SELECT value FROM json_each(?)))
                    ORDER BY r.score, r.chunk_id""",
                 (query, None if processing_keys is None else 1, json.dumps(sorted(processing_keys or ()))),
@@ -119,12 +123,12 @@ class MemoryRepository:
 
     def vector_link(self, memory_id: int, chunk_id: int) -> tuple[str, str]:
         with self.chat.connect() as db:
-            row = db.execute("""SELECT l.model_version, l.input_hash
+            row = db.execute(f"""SELECT l.model_version, l.input_hash
                 FROM memory_chunks c JOIN memory_items i ON i.id = c.memory_id
                 LEFT JOIN document_texts d ON d.processing_key = i.processing_key
                 JOIN embedding_links l ON l.chunk_id = c.id AND l.fingerprint = i.fingerprint
                      AND l.processing_key IS i.processing_key
-                WHERE i.id = ? AND c.id = ? AND i.review_reason IS NULL AND d.review_reason IS NULL""",
+                WHERE i.id = ? AND c.id = ? AND i.review_reason IS NULL AND d.review_reason IS NULL AND {ACTIVE_SOURCE}""",
                 (memory_id, chunk_id)).fetchone()
             if row is None:
                 raise RepositoryError("Đoạn này chưa có liên kết vector còn hiệu lực.")
@@ -139,13 +143,26 @@ class MemoryRepository:
             return row[0] if row else None
 
     def remember_exact(self, conversation_id: int, cache_key: str, reply: DocumentChatResponse,
-                       revision: int, rule_revision: int, generation: int) -> None:
+                       revision: int, rule_revision: int, generation: int, *, debug_metadata=None) -> None:
+        inserted = False
         with self.chat.connect(write=True) as db:
             self.check_revision(db,revision)
             RuleRepository.check_revision(db,rule_revision)
             if db.execute("SELECT generation FROM semantic_state WHERE id=1").fetchone()[0] == generation:
-                db.execute("INSERT OR IGNORE INTO grounded_cache VALUES (?,?,?)",
-                           (conversation_id,cache_key,reply.model_dump_json()))
+                inserted = bool(db.execute("INSERT OR IGNORE INTO grounded_cache VALUES (?,?,?)",
+                                           (conversation_id,cache_key,reply.model_dump_json())).rowcount)
+        if inserted and debug_metadata is not None:
+            question, dependencies = debug_metadata
+            try:
+                with self.chat.connect(write=True) as db:
+                    db.execute("""INSERT OR IGNORE INTO developer_exact_metadata
+                        (conversation_id,cache_key,question,dependencies_json)
+                        SELECT conversation_id,cache_key,?,? FROM grounded_cache
+                        WHERE conversation_id=? AND cache_key=?""",
+                               (bounded(question), json.dumps(bounded(dependencies)), conversation_id, cache_key))
+            except sqlite3.DatabaseError:
+                # Diagnostic storage must not roll back a valid cache entry.
+                pass
 
     def current_revision(self) -> int:
         with self.chat.connect() as db:
@@ -153,9 +170,8 @@ class MemoryRepository:
 
     def document_review(self, processing_key: str) -> str | None:
         with self.chat.connect() as db:
-            row = db.execute("""SELECT review_reason FROM memory_items
-                WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?""",
-                (processing_key.split(":", 1)[1],)).fetchone()
+            row = db.execute("SELECT review_reason FROM memory_items WHERE processing_key = ?",
+                             (processing_key,)).fetchone()
             return row[0] if row else None
 
     def forget(self, memory_id: int | None = None) -> None:
@@ -180,6 +196,9 @@ class MemoryRepository:
                 condition += f""" OR substr({identity}, instr({identity}, ':') + 1)
                                   IN (SELECT value FROM json_each(?))"""
                 params.append(json.dumps([key.split(":", 1)[1] for key in keys]))
+            affected = f"SELECT id FROM messages WHERE EXISTS (SELECT 1 FROM json_each(sources_json) WHERE {condition})"
+            db.execute(f"""INSERT OR IGNORE INTO operational_messages SELECT id FROM messages
+                WHERE id IN ({affected}) OR id IN (SELECT id-1 FROM ({affected}))""", params * 2)
             db.execute(
                 f"""DELETE FROM message_evidence WHERE message_id IN (
                     SELECT id FROM messages
@@ -209,7 +228,6 @@ class MemoryRepository:
                            SELECT id FROM documents WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?
                        )""", (identity,),
                 )
-                self.bump_document_revisions(db, key)
                 self.chat.delete_unused_text(db, key)
             self.invalidate(db)
 
@@ -285,11 +303,12 @@ class MemoryRepository:
             if cache_key and reply.sources:
                 db.execute("INSERT OR IGNORE INTO grounded_cache VALUES (?, ?, ?)",
                            (conversation_id, cache_key, reply.model_dump_json()))
+        message_saved(message_id)
 
     def check_attachments(self, db, attachments: list[dict]) -> None:
         for attachment in attachments:
             current = self.chat.require_document(db, attachment["document_id"])
-            if current["revision"] != attachment["revision"]:
+            if (current["revision"], current["processing_key"]) != (attachment["revision"], attachment["processing_key"]):
                 raise RepositoryError("Tệp đã đổi trong lúc xử lý. Hãy gửi lại.", 409)
 
     def learn_items(self, db, conversation_id: int | None, items: list[dict], *, refresh: bool = False) -> int:
@@ -308,7 +327,6 @@ class MemoryRepository:
                 if reason and not refresh:
                     db.execute("UPDATE memory_items SET review_reason = ? WHERE id = ?", (reason, memory_id))
                     self.invalidate_legacy_cache(db, key)
-                    self.bump_document_revisions(db, key)
                     changed = True
                     continue
                 db.execute("""UPDATE memory_items SET processing_key = ?, review_reason = ?,
@@ -341,18 +359,12 @@ class MemoryRepository:
             SELECT id FROM documents WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?
         )""", (processing_key.split(":", 1)[1],))
 
-    @staticmethod
-    def bump_document_revisions(db, processing_key: str) -> None:
-        db.execute("""UPDATE documents SET revision = revision + 1
-            WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?""", (processing_key.split(":", 1)[1],))
-
     def reprocess_source(self, memory_id: int) -> dict:
         with self.chat.connect() as db:
             records = list(db.execute("""SELECT i.fingerprint, i.processing_key, i.source, t.content_sha256,
                     d.storage_name, d.id AS document_id, d.revision AS document_revision
                 FROM memory_items i LEFT JOIN document_texts t ON t.processing_key = i.processing_key
-                LEFT JOIN documents d ON substr(d.processing_key, instr(d.processing_key, ':') + 1)
-                    = substr(i.processing_key, instr(i.processing_key, ':') + 1)
+                LEFT JOIN documents d ON d.processing_key = i.processing_key
                 WHERE i.id = ? ORDER BY d.id""", (memory_id,)))
             if not records:
                 raise RepositoryError("Không tìm thấy mục Memory.")
@@ -360,6 +372,8 @@ class MemoryRepository:
                            and (self.chat.uploads / row["storage_name"]).is_file()), records[0])
             if result["processing_key"] is None:
                 raise RepositoryError("Mục Memory này không liên kết với tệp gốc.", 400)
+            if not result["document_id"]:
+                raise RepositoryError("Không có tài liệu hiện hành để xử lý lại.", 409)
             revisions = [(row["document_id"], row["document_revision"]) for row in records
                          if row["document_id"] is not None]
             return dict(result, document_revisions=revisions)
@@ -367,10 +381,9 @@ class MemoryRepository:
     def finish_reprocessing(self, memory_id: int, original: dict, processed: dict | None,
                             item: dict | None, warning: str | None) -> None:
         old_key = original["processing_key"]
-        identity = old_key.split(":", 1)[1]
         with memory_lock, self.chat.connect(write=True) as db:
             documents = list(db.execute("""SELECT id, revision, processing_key FROM documents
-                WHERE substr(processing_key, instr(processing_key, ':') + 1) = ? ORDER BY id""", (identity,)))
+                WHERE processing_key = ? ORDER BY id""", (old_key,)))
             revisions = [(row["id"], row["revision"]) for row in documents]
             if revisions != original["document_revisions"] or not db.execute(
                 "SELECT 1 FROM memory_items WHERE id = ? AND processing_key = ? AND fingerprint = ?",
@@ -382,17 +395,14 @@ class MemoryRepository:
                 # Giữ bản cũ để đối chiếu, nhưng loại khỏi đường truy xuất kiến thức.
                 db.execute("""UPDATE memory_items SET review_reason = ?, review_report_json = ? WHERE id = ?""",
                            (warning, processed["report_json"] if processed else None, memory_id))
-                db.execute("""UPDATE document_texts SET review_reason = ?
-                    WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?""",
-                           (warning, identity))
-                self.bump_document_revisions(db, old_key)
+                db.execute("UPDATE document_texts SET review_reason = ? WHERE processing_key = ?",
+                           (warning, old_key))
                 self.invalidate(db)
                 return
             key = processed["processing_key"]
             self.chat.save_processed_document(db, processed, refresh=True)
             db.execute("DELETE FROM memory_labels WHERE memory_id = ?", (memory_id,))
-            db.execute("""UPDATE documents SET processing_key = ?, revision = revision + 1
-                WHERE substr(processing_key, instr(processing_key, ':') + 1) = ?""", (key, identity))
+            db.execute("UPDATE documents SET processing_key = ? WHERE processing_key = ?", (key, old_key))
             self.learn_items(db, None, [item], refresh=True)
             for unused in {row["processing_key"] for row in documents} - {key}:
                 self.chat.delete_unused_text(db, unused)

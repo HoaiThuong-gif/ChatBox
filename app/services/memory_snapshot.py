@@ -11,6 +11,7 @@ from time import time
 from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.repositories.memory_repository import MemoryRepository
 from app.services.document_service import EXTRACTION_VERSION
+from app.services.developer_debug import TTL_SECONDS, prune
 
 logger = logging.getLogger(__name__)
 SNAPSHOT_FILE = re.compile(r"memory-(\d+)-v(\d+)\.json")
@@ -21,10 +22,11 @@ class MemorySnapshots:
     def __init__(self, repo: ChatRepository) -> None:
         self.repo = repo
         self.memory = MemoryRepository(repo)
-        self.directory = repo.database.parent / "memory-snapshots"
+        self.directory = getattr(repo, "private_directory", repo.database.parent) / "memory-snapshots"
         self.stop = Event()
         self.wake = Event()
         self.export_lock = Lock()
+        self.next_debug_cleanup = 0.0
 
     def path(self, memory_id: int, revision: int) -> Path:
         return self.directory / f"memory-{memory_id}-v{revision}.json"
@@ -38,7 +40,7 @@ class MemorySnapshots:
             state = "ready"
         else:
             state = "pending"
-        return dict(item, snapshot_status=state, snapshot_path=str(path) if state == "ready" else None)
+        return dict(item, snapshot_status=state, snapshot_path=path.name if state == "ready" else None)
 
     @staticmethod
     def embedding(model_version: str | None, digest: str | None) -> dict | None:
@@ -60,8 +62,8 @@ class MemorySnapshots:
             method = "pdf_per_page"
         elif version == EXTRACTION_VERSION:
             method = {".md": "utf8", ".docx": "python-docx", ".doc": "libreoffice+python-docx"}.get(extension)
-        originals = [dict(doc, url=f"/api/attachments/{doc['id']}",
-                          path=str(self.repo.uploads / doc["storage_name"])) for doc in item["documents"]]
+        originals = [{**{key: value for key, value in doc.items() if key != "storage_name"},
+                      "url": f"/api/attachments/{doc['id']}"} for doc in item["documents"]]
         chunks = []
         for order, chunk in enumerate(item["chunks"], 1):
             fields = {key: value for key, value in chunk.items() if key not in {"model_version", "input_hash"}}
@@ -69,8 +71,7 @@ class MemorySnapshots:
                                embedding=self.embedding(chunk["model_version"], chunk["input_hash"])))
         return dict(item, documents=originals, chunks=chunks, extraction_method=method,
                     extraction_version=version, format=extension, storage={
-                        "sqlite": str(self.repo.database), "chroma": str(self.repo.database.parent / "chroma"),
-                        "snapshots": str(self.directory),
+                        "sqlite": "SQLite", "chroma": "ChromaDB", "snapshots": "JSON",
                     })
 
     def payload(self, item: dict) -> dict:
@@ -165,13 +166,25 @@ class MemorySnapshots:
             status = self.status(dict(row))
             if status["snapshot_status"] != "ready":
                 raise RepositoryError("JSON snapshot chưa đồng bộ.", 409)
-            path = Path(status["snapshot_path"])
+            path = self.path(memory_id, row["snapshot_revision"])
+            if path.is_symlink():
+                raise RepositoryError("Không tìm thấy JSON snapshot.")
             try:
                 return path.read_bytes(), path.name
             except OSError as error:
                 raise RepositoryError("Không đọc được JSON snapshot.", 503) from error
 
     def sync(self) -> None:
+        self.repo.cleanup_uploads()
+        if hasattr(self.repo, "user_id") and time() >= self.next_debug_cleanup:
+            self.next_debug_cleanup = time() + 60
+            with self.repo.connect() as db:
+                expired = db.execute("""SELECT 1 FROM developer_turns WHERE created_at <= unixepoch()-?
+                    UNION ALL SELECT 1 FROM developer_exact_metadata WHERE created_at <= unixepoch()-? LIMIT 1""",
+                                     (TTL_SECONDS, TTL_SECONDS)).fetchone()
+            if expired:
+                with self.repo.connect(write=True) as db:
+                    prune(db)
         with self.repo.connect() as db:
             states = {row["id"]: dict(row) for row in db.execute("""SELECT e.memory_id AS id,
                 e.revision AS snapshot_revision, e.exported_revision, e.error AS snapshot_error,

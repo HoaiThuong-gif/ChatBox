@@ -25,6 +25,7 @@ from app.services.source_relevance import relevance_for
 from app.services.rules import STYLES, AppliedRules, chat_command, one_turn
 from app.services.semantic_cache import POLICY, SemanticCache, cacheable, canonical, partition
 from app.services.source_router import plausible_memory, private_request, route_parts
+from app.services.developer_debug import enabled as debug_enabled, event
 from app.services.scoped_scores import answer_scoped_scores, score_scopes
 from app.services.storage_service import (
     answer_cache_key, document_memory_item, extraction_warning, prepare_document, store_document,
@@ -85,7 +86,7 @@ def reprocess_memory(repo: ChatRepository, memory_id: int) -> dict:
     try:
         if not original["storage_name"]:
             raise ValueError("Không tìm thấy tệp gốc để xử lý lại.")
-        path = repo.uploads / original["storage_name"]
+        path = repo.upload_path(original["storage_name"])
         with path.open("rb") as source:
             content = source.read(MAX_UPLOAD_BYTES + 1)
         if len(content) > MAX_UPLOAD_BYTES:
@@ -246,7 +247,7 @@ def document_answer(question: str, attachment: dict, ollama: OllamaService,
 
     with memory_lock:
         current = read_attachment(semantic.memory.chat, attachment["document_id"], attachment["filename"])
-        if current["revision"] != attachment["revision"]:
+        if (current["revision"], current["processing_key"]) != (attachment["revision"], attachment["processing_key"]):
             raise RepositoryError("Tệp đã thay đổi. Hãy gửi lại câu hỏi.", 409)
         if current["review_reason"]:
             reply = DocumentChatResponse(answer=f"Tài liệu cần kiểm tra. {current['review_reason']}")
@@ -283,6 +284,10 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
                         recall, statuses: list[dict], requirements: list[str] | None = None, *,
                         routes: list[str] | None = None, general=None) -> DocumentChatResponse:
     parts = requirements or evidence_questions(question)
+    if debug_enabled():
+        event("evidence_input", parts=parts, documents=[
+            {"id": item["document_id"], "revision": item["revision"]} for item in attachments
+        ])
     answers = []
     for part, route in zip(parts, routes or ["memory"] * len(parts), strict=True):
         if route == "clarify":
@@ -291,10 +296,12 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
             answers.append(assess_evidence(answer, part, "missing", message))
             continue
         if route == "general" and not attachments and recall is None:
+            event("answer_route", decision="general_without_retrieval")
             answers.append(DocumentChatResponse(answer=general(part), answer_origin="qwen"))
             continue
         matches = recall(part)
         if route == "general" and not plausible_memory(part, matches, search_terms):
+            event("answer_route", decision="general_after_memory_plausibility_check")
             answers.append(DocumentChatResponse(answer=general(part), answer_origin="qwen"))
             continue
         hybrid = bool(statuses) and statuses[-1]["mode"] != "keyword"
@@ -302,6 +309,8 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
         answer = grounded_answer(part, attachments, matches, ollama, recall, hybrid=hybrid, repo=repo)
         if answer.evidence and answer.evidence.status == "sufficient":
             answer.evidence.relevance = relevance_for(part, answer.sources, matches, version)
+        if debug_enabled() and answer.evidence:
+            event("evidence_result", findings=[finding.model_dump() for finding in answer.evidence.findings])
         answer.answer_origin = "memory" if answer.sources and answer.evidence.status == "sufficient" else "insufficient"
         answers.append(answer)
     if len(answers) == 1:
@@ -331,7 +340,7 @@ def identify_sources(repo: ChatRepository, sources: list[DocumentSource], attach
         return
     ids = {source.memory_id for source in sources if source.memory_id is not None}
     with repo.connect() as db:
-        rows = db.execute("""SELECT i.id, i.processing_key, d.id AS document_id, d.revision
+        rows = db.execute("""SELECT i.id, i.processing_key, d.id AS document_id, d.revision, d.filename
             FROM memory_items i LEFT JOIN documents d ON d.id = (
                 SELECT min(id) FROM documents WHERE processing_key = i.processing_key
             ) WHERE i.id IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(ids)),))
@@ -341,6 +350,8 @@ def identify_sources(repo: ChatRepository, sources: list[DocumentSource], attach
             source.processing_key = row["processing_key"]
             source.document_id = row["document_id"]
             source.document_revision = row["revision"]
+            if row["filename"]:
+                source.filename = row["filename"]
         elif source.document_id is None and (
             attachment := next((item for item in attachments if item["filename"] == source.filename), None)
         ):
@@ -374,7 +385,13 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             prior_mode=="grounded" and re.search(r"^(?:thế|còn|vậy|nếu)|\b(?:đó|ấy)\b",original,re.I)
         ) or documented):
             selected_mode = "selected" if attachments else "grounded"
+        if debug_enabled():
+            event("mode", requested=mode, selected=selected_mode, prior=prior_mode, memory_revision=revision,
+                  rule_revision=rules.revision, rules=[
+                      {"id": rule["id"], "kind": rule["kind"], "value": rule["value"]} for rule in rules.rules
+                  ])
         if rules.topics(ollama, question, "block_topic"):
+            event("rule_decision", decision="block_topic_before_context")
             intent = None
             reply = DocumentChatResponse(answer="Câu hỏi thuộc chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
                                          answer_origin="system")
@@ -385,6 +402,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
         else:
             intent = interpret(repo, ollama, conversation_id, original, revision,
                                split_count=len(evidence_questions(original))) if selected_mode != "normal" or private_request(original) else None
+            if intent is not None:
+                event("context_result", question=intent.question, parts=intent.requirements,
+                      clarification=intent.clarification)
             if intent and intent.clarification:
                 reply = DocumentChatResponse(answer=intent.clarification, clarification=intent.clarification,
                                              answer_origin="insufficient")
@@ -404,6 +424,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             else evidence_questions(effective)
         )
         if effective != original and rules.topics(ollama, effective, "block_topic"):
+            event("rule_decision", decision="block_topic_after_context")
             try:
                 reply = DocumentChatResponse(answer="Câu hỏi thuộc chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
                                              answer_origin="system")
@@ -414,10 +435,12 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     raise
                 continue
         routes = route_parts(ollama, parts, selected_mode, restricted)
+        event("routing", effective_question=effective, parts=parts, routes=routes, require_sources=restricted)
         search = semantic.status() if semantic and (selected_mode!="normal" or "memory" in routes) else None
         generator, embedding_model = cache.models() if cache and search and not warnings and cacheable(effective) else (None,None)
         style = style_override or rules.style
-        deps = {"conversation_id":conversation_id,"memory_revision":revision,"rule_revision":rules.revision,
+        deps = {"owner": getattr(repo, "user_id", None),
+                "conversation_id":conversation_id,"memory_revision":revision,"rule_revision":rules.revision,
                 "generation":search["generation"] if search else None,"embedding_model":embedding_model,
                 "generation_model":generator,"mode":mode,"routes":routes,"style":style,"policy":POLICY,
                 "retrieval":answer_cache_key("", "", 0),
@@ -440,12 +463,15 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                             reply,cache_kind = cached_reply,"exact"
             except (sqlite3.DatabaseError,ValidationError):
                 logger.warning("Could not read exact cache", exc_info=True)
+                event("exact_cache_lookup", status="failed")
         if reply is None and can_semantic:
             reply, vector = cache.lookup(effective,cache_partition,embedding_model)
             if vector:
                 query_vectors[vector[0],effective] = vector[1]
             if reply is not None:
                 cache_kind = "semantic"
+        event("cache_lookup", exact_checked=can_exact, semantic_checked=can_semantic and cache_kind != "exact",
+              hit=cache_kind)
         write_exact = None
         if reply is None:
             statuses = []
@@ -479,6 +505,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             if can_exact and reply.answer_origin=="memory" and reply.search_status=="hybrid":
                 write_exact = exact_key
         if rules.topics(ollama, "\n".join([reply.answer, *(s.excerpt for s in reply.sources)]), "block_topic"):
+            event("rule_decision", decision="block_topic_after_answer")
             reply = DocumentChatResponse(answer="Câu trả lời chứa chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
                                          answer_origin="system")
             cache_kind = write_exact = None
@@ -490,7 +517,8 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 cache.remember(deps,question,effective,reply,(embedding_model,vector) if vector else None)
         if write_exact:
             try:
-                memory.remember_exact(conversation_id,write_exact,reply,revision,rules.revision,search["generation"])
+                memory.remember_exact(conversation_id,write_exact,reply,revision,rules.revision,search["generation"],
+                                      debug_metadata=(effective, deps) if debug_enabled() else None)
             except (sqlite3.DatabaseError,RepositoryError):
                 logger.debug("Exact cache write skipped", exc_info=True)
         reply.cache_kind = cache_kind
@@ -541,11 +569,14 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     attachments = [read_attachment(repo, document_id, full_text=wants_read)
                    for document_id in dict.fromkeys(document_ids)]
     uploaded_memory_ids = []
+    duplicates = []
     for filename, content in uploads:
         stored = store_document(repo, filename, content, reuse=True, learn=not wants_learn,
                                 conversation_id=conversation_id)
         if stored.get("memory_id") is not None:
             uploaded_memory_ids.append(stored["memory_id"])
+        if stored["operation"] == "duplicate":
+            duplicates.append(filename)
         attachment = read_attachment(repo, stored["id"], filename, full_text=wants_read)
         attachment["review_reason"] = stored["review_reason"] or attachment["review_reason"]
         if not any(item["document_id"] == attachment["document_id"] and item["filename"] == filename for item in attachments):
@@ -591,6 +622,7 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
         pending = []
     return SavedReply(answer=reply.answer, sources=reply.sources, attachments=attachments, cached=cached,
                       read_documents=documents, search_status=reply.search_status, search_notice=reply.search_notice,
-                      indexing_documents=pending, evidence=reply.evidence, clarification=reply.clarification,
+                      indexing_documents=pending, duplicate_documents=duplicates,
+                      evidence=reply.evidence, clarification=reply.clarification,
                       interpreted_question=reply.interpreted_question,answer_origin=reply.answer_origin or
                       ("system" if not grounded else None),cache_kind=reply.cache_kind)

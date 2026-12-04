@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding, EvidenceReply
 from app.services.document_chunks import CHUNK_CHARS, SENTENCE_BREAK, DocumentChunk, split_document
 from app.services.ollama_service import OllamaService
+from app.services.developer_debug import enabled as debug_enabled, event
 from app.services.pdf_reader import read_pdf
 from app.services.word_reader import read_docx, read_legacy_doc
 
@@ -179,9 +180,13 @@ def answer_from_sources(
     identifiers = {word for word in normalized_words(question) if len(word) >= 3
                    and any(c.isalpha() for c in word) and any(c.isdigit() for c in word)}
     if identifiers:
+        original = candidates
         candidates = [source for source in candidates if identifiers <=
                       (query_matches(question, source.excerpt, f"{source.filename} {source.context}")[0] |
                        set(normalized_words(f"{source.filename} {source.context}")))]
+        if debug_enabled() and len(original) != len(candidates):
+            event("evidence_rejected", reason="identifier_filter", count=len(original) - len(candidates),
+                  chunks=[source.chunk_id for source in original if source not in candidates][:12])
     if not candidates:
         return insufficient
 
@@ -329,18 +334,21 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         )
         evidence = EvidenceReply.model_validate_json(reply)
     except ValidationError:
+        event("evidence_rejected", reason="invalid_structured_output")
         return None
 
     quotes = []
     sources = {}
     for item in evidence.quotes:
         if not 1 <= item.source <= len(candidates):
+            event("evidence_rejected", reason="candidate_index_out_of_range", position=item.source)
             continue
         source = candidates[item.source - 1]
         quote = normalize_excerpt(item.quote)
         # Chỉ hiển thị câu trích xác minh được trong đúng đoạn nguồn mà mô hình chọn.
         excerpt = normalize_excerpt(source.excerpt)
         if not quote or quote not in excerpt:
+            event("evidence_rejected", reason="quote_not_in_excerpt", chunk_id=source.chunk_id, position=item.source)
             continue
         if quote not in quotes:
             quotes.append(quote)
@@ -351,6 +359,7 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         sources[item.source] = source.model_copy(update={"quote": cited_text})
 
     if not quotes:
+        event("evidence_rejected", reason="no_verified_quotes")
         return None
     if not partial and not is_summary_request(question):
         # Một câu trích đúng nguyên văn vẫn có thể nói về thuộc tính khác của cùng đối tượng.
@@ -359,6 +368,7 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         verified_matches = len(question_terms & verified_terms)
         semantic_support = any(source.semantic_score >= 0.48 for source in sources.values())
         if len(question_terms) >= 4 and 2 * verified_matches < len(question_terms) and not semantic_support:
+            event("evidence_rejected", reason="quote_term_coverage", matched=verified_matches, total=len(question_terms))
             return None
     answer = "\n\n".join(quotes)
     selected = list(sources.values())
@@ -380,6 +390,7 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         if conditional and not ollama.quotes_support(question, [
             {"quote": source.quote, "context": source.context} for source in selected
         ]):
+            event("evidence_rejected", reason="conditional_quote_verification")
             return None
     if partial:
         reason = "Đã kiểm tra nguyên văn trích dẫn. Phạm vi kiểm chứng giới hạn trong nhóm nguồn này."

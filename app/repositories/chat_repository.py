@@ -5,7 +5,6 @@ import sqlite3
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
 
 from app.models.chat import DocumentChatResponse
 
@@ -16,15 +15,22 @@ logger = logging.getLogger(__name__)
 
 
 class RepositoryError(Exception):
-    def __init__(self, message: str, status_code: int = 404) -> None:
+    def __init__(self, message: str, status_code: int = 404, *, code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 class ChatRepository:
     def __init__(self, database: Path, uploads: Path) -> None:
         self.database = database
         self.uploads = uploads
+
+    def upload_path(self, storage_name: str) -> Path:
+        path = self.uploads / storage_name
+        if not GENERATED_FILENAME.fullmatch(storage_name) or path.resolve().parent != self.uploads.resolve():
+            raise RepositoryError("Không tìm thấy tệp gốc.")
+        return path
 
     @contextmanager
     def connect(self, *, write: bool = False):
@@ -272,8 +278,7 @@ class ChatRepository:
             rows = db.execute(
                 """SELECT d.id, d.filename, d.byte_size, d.revision, d.created_at,
                           (SELECT id FROM memory_items m
-                           WHERE substr(m.processing_key, instr(m.processing_key, ':') + 1)
-                               = substr(d.processing_key, instr(d.processing_key, ':') + 1)
+                           WHERE m.processing_key = d.processing_key
                            ORDER BY m.id LIMIT 1) AS memory_id
                    FROM documents d ORDER BY d.id DESC"""
             )
@@ -283,58 +288,31 @@ class ChatRepository:
         with self.connect() as db:
             return db.execute("SELECT * FROM document_texts WHERE processing_key = ?", (processing_key,)).fetchone()
 
-    def find_duplicate_document(self, db, content_hash: str, extension: str):
+    def find_duplicate_document(self, db, content_hash: str):
         records = db.execute(
             """SELECT d.* FROM documents d JOIN document_texts t USING(processing_key)
-               WHERE t.content_sha256 = ? AND lower(d.storage_name) LIKE ? ORDER BY d.id""",
-            (content_hash, "%" + extension),
+               WHERE t.content_sha256 = ? ORDER BY d.id""", (content_hash,),
         )
-        return next((record for record in records if (self.uploads / record["storage_name"]).is_file()), None)
+        return next((record for record in records if self.upload_path(record["storage_name"]).is_file()), None)
 
-    def save_document(self, filename: str, extension: str, content: bytes, processed: dict,
-                      document_id: int | None = None, *, reuse: bool = False) -> dict:
-        storage_name = f"{uuid4().hex}{extension}"
-        path = self.uploads / storage_name
-        old_file = None
-        created_file = False
-        try:
+    def check_document_name(self, db, filename: str, independent: bool) -> None:
+        if not independent and db.execute(
+            "SELECT 1 FROM documents WHERE filename = ? COLLATE NOCASE", (filename,)
+        ).fetchone():
+            raise RepositoryError("A document with this name already exists. Choose Replace or create an independent document.",
+                                  409, code="document_name_conflict")
+
+    def cleanup_uploads(self) -> None:
+        with self.connect() as db:
+            stored = {row[0] for row in db.execute("SELECT storage_name FROM documents")}
+        candidates = [path for path in self.uploads.iterdir()
+                      if GENERATED_FILENAME.fullmatch(path.name) and path.name not in stored]
+        if candidates:
+            # Recheck under the write lock against files published by another transaction.
             with self.connect(write=True) as db:
-                # Dùng tên do máy chủ tạo và mở ở chế độ tạo mới để file upload không ghi đè file nào.
-                old = self.require_document(db, document_id) if document_id is not None else None
-                if reuse and old is None:
-                    duplicate = self.find_duplicate_document(db, processed["content_sha256"], extension)
-                    if duplicate is not None:
-                        return {key: duplicate[key] for key in (*DOCUMENT_COLUMNS.split(", "), "processing_key")}
-                self.save_processed_document(db, processed)
-                with path.open("xb") as file:
-                    created_file = True
-                    file.write(content)
-                if old is None:
-                    cursor = db.execute(
-                        "INSERT INTO documents (filename, storage_name, byte_size, processing_key) VALUES (?, ?, ?, ?)",
-                        (filename, storage_name, len(content), processed["processing_key"]),
-                    )
-                    document_id = cursor.lastrowid
-                else:
-                    db.execute(
-                        """UPDATE documents SET filename = ?, storage_name = ?, byte_size = ?,
-                           processing_key = ?, revision = revision + 1 WHERE id = ?""",
-                        (filename, storage_name, len(content), processed["processing_key"], document_id),
-                    )
-                    db.execute("DELETE FROM answer_cache WHERE document_id = ?", (document_id,))
-                    db.execute("DELETE FROM grounded_cache")
-                    self.delete_unused_text(db, old["processing_key"])
-                    old_file = self.uploads / old["storage_name"]
-                result = db.execute(f"SELECT {DOCUMENT_COLUMNS}, processing_key FROM documents WHERE id = ?",
-                                    (document_id,)).fetchone()
-        except Exception:
-            if created_file:
-                self.remove_upload(path)
-            raise
-
-        if old_file is not None:
-            self.remove_upload(old_file)
-        return dict(result)
+                for path in candidates:
+                    if not db.execute("SELECT 1 FROM documents WHERE storage_name=?", (path.name,)).fetchone():
+                        self.remove_upload(path)
 
     @staticmethod
     def save_processed_document(db, processed: dict, *, refresh: bool = False) -> None:
@@ -350,12 +328,40 @@ class ChatRepository:
     def delete_document(self, document_id: int) -> None:
         with self.connect(write=True) as db:
             document = self.require_document(db, document_id)
-            # Giữ lời thoại cũ, bỏ phần mở rộng trích dẫn và để khóa ngoại xóa cache, bỏ tài liệu đang chọn.
-            db.execute("UPDATE messages SET sources_json = '[]' WHERE document_id = ?", (document_id,))
+            self.retire_document(db, document)
             db.execute("DELETE FROM documents WHERE id = ?", (document_id,))
-            db.execute("DELETE FROM grounded_cache")
             self.delete_unused_text(db, document["processing_key"])
         self.remove_upload(self.uploads / document["storage_name"])
+
+    def retire_document(self, db, document) -> None:
+        key = document["processing_key"]
+        identity_referenced = db.execute("SELECT 1 FROM documents WHERE processing_key = ? AND id <> ?",
+                                         (key, document["id"])).fetchone()
+        self.invalidate_history(db, document["id"], None if identity_referenced else key)
+        if not identity_referenced:
+            db.execute("DELETE FROM memory_items WHERE processing_key = ?", (key,))
+            self.delete_unused_text(db, key)
+        db.execute("UPDATE memory_state SET revision=revision+1 WHERE id=1")
+        db.execute("UPDATE semantic_state SET generation=generation+1 WHERE id=1")
+        db.execute("DELETE FROM answer_cache WHERE document_id = ?", (document["id"],))
+        db.execute("DELETE FROM grounded_cache")
+        if hasattr(self, "user_id"):
+            db.execute("DELETE FROM semantic_answer_cache")
+
+    @staticmethod
+    def invalidate_history(db, document_id: int, orphan_key: str | None) -> None:
+        affected = """SELECT m.id FROM messages m WHERE m.role='assistant' AND
+            (m.document_id=? OR EXISTS (SELECT 1 FROM json_each(m.sources_json) s
+                WHERE json_extract(s.value,'$.document_id')=? OR json_extract(s.value,'$.processing_key')=?)
+             OR (json_array_length(m.read_documents_json)>0 AND EXISTS (SELECT 1 FROM message_attachments a
+                 WHERE a.message_id=m.id-1 AND a.document_id=?)))"""
+        params = (document_id, document_id, orphan_key, document_id)
+        db.execute(f"""INSERT OR IGNORE INTO operational_messages
+            SELECT id FROM messages WHERE id IN ({affected}) OR id IN (SELECT id-1 FROM ({affected}))""",
+                   params * 2)
+        db.execute(f"DELETE FROM message_evidence WHERE message_id IN ({affected})", params)
+        db.execute(f"UPDATE messages SET sources_json='[]' WHERE id IN ({affected})", params)
+        db.execute("UPDATE message_attachments SET document_id=NULL WHERE document_id=?", (document_id,))
 
     @staticmethod
     def require_conversation(db: sqlite3.Connection, conversation_id: int, *, with_document: bool = False) -> sqlite3.Row:

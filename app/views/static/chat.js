@@ -25,6 +25,11 @@ let memoryQuery = "";
 let editedRule = null;
 const reprocessing = new Set();
 const pendingTurns = new Map();
+const workspace = $(".workspace");
+const accountRequests = new AbortController();
+const accountChannel = new BroadcastChannel("chatbox-account");
+let currentUser = null;
+let registering = false;
 
 function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -101,6 +106,9 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
     if (status.indexing_documents?.length) {
         message.append(element("p", `Chỉ mục ngữ nghĩa chưa hoàn tất: ${status.indexing_documents.join(", ")}.`, "cache-note"));
     }
+    if (status.duplicate_documents?.length) {
+        message.append(element("p", `Dùng lại nội dung đã có: ${status.duplicate_documents.join(", ")}.`, "cache-note"));
+    }
     let sourcePanel = message;
     if (status.evidence) {
         const evidence = status.evidence;
@@ -135,16 +143,27 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
 
 async function api(path, options) {
     let response;
+    const headers = new Headers(options?.headers);
+    if (options?.method && !["GET", "HEAD"].includes(options.method.toUpperCase())) {
+        headers.set("X-ChatBox-Request", "1");
+    }
     try {
-        response = await fetch(`/api${path}`, { ...options, cache: "no-store" });
+        response = await fetch(`/api${path}`, { ...options, headers, cache: "no-store",
+            signal: path.startsWith("/auth/") ? undefined : accountRequests.signal });
     } catch {
         throw new Error("Không kết nối được với FastAPI.");
+    }
+    if (response.status === 401 && currentUser && path !== "/auth/login") {
+        endAccountSession();
     }
     if (response.status === 204) return;
     const data = await response.json().catch(() => null);
     if (!response.ok || data === null) {
         const detail = typeof data?.detail === "string" ? data.detail : data?.detail?.[0]?.msg;
-        throw new Error(detail || "Không xử lý được yêu cầu. Hãy thử lại.");
+        const error = new Error(detail || "Không xử lý được yêu cầu. Hãy thử lại.");
+        error.status = response.status;
+        error.code = data?.code;
+        throw error;
     }
     return data;
 }
@@ -312,7 +331,9 @@ form.addEventListener("submit", async (event) => {
         if (active?.id === id && !chatView.hidden) {
             pending.node.remove();
             $("#welcome").hidden = messages.childElementCount > 0;
-            chatError.textContent = error.message;
+            chatError.textContent = error.code === "document_name_conflict"
+                ? "Tên tệp đã có. Mở Memory → Tài liệu để chọn cập nhật hoặc tạo tài liệu độc lập."
+                : error.message;
         }
     } finally {
         pendingTurns.delete(id);
@@ -475,8 +496,7 @@ async function showMemoryItem(id, refresh = false) {
         const link = element("a", document.filename);
         link.href = document.url;
         const row = element("p");
-        row.append(link, element("span", ` · Bản ${document.revision} · ${document.byte_size} byte`),
-            element("span", document.path, "memory-meta"));
+        row.append(link, element("span", ` · Bản ${document.revision} · ${document.byte_size} byte`));
         original.append(row);
     }
     if (!item.documents.length) original.append(element("p", "Mục này không có tệp gốc.", "memory-meta"));
@@ -628,6 +648,101 @@ async function renderMemory(items, selectedId) {
     syncControls();
 }
 
+function documentFileData(file, document, independent) {
+    const data = new FormData();
+    data.set("document", file);
+    if (document) data.set("expected_revision", document.revision);
+    if (independent) data.set("independent", "true");
+    return data;
+}
+
+async function updateLibrary(file, document, independent = false) {
+    const status = $("#document-library-status");
+    status.textContent = document ? "Đang chuẩn bị và lập chỉ mục bản thay thế…" : "Đang tải tài liệu…";
+    $("#document-name-conflict").replaceChildren();
+    try {
+        const result = await api(document ? `/documents/${document.id}` : "/documents", {
+            method: document ? "PUT" : "POST", body: documentFileData(file, document, independent),
+        });
+        await renderDocumentLibrary();
+        await renderMemory();
+        status.textContent = {
+            duplicate: `Nội dung đã có trong “${result.filename}”.`,
+            unchanged: "Nội dung không đổi.",
+            created: `Đã tải “${result.filename}”.`,
+            replaced: `Đã cập nhật “${result.filename}” lên bản ${result.revision}.`,
+        }[result.operation];
+        $("#document-library-form").reset();
+    } catch (error) {
+        status.textContent = error.code === "document_name_conflict"
+            ? "Tên tệp đã có. Chọn tài liệu để cập nhật hoặc tạo tài liệu độc lập."
+            : error.message;
+        if (error.code === "document_name_conflict") {
+            const candidates = (await api("/documents")).filter((item) =>
+                item.filename.toLowerCase() === file.name.toLowerCase());
+            const select = element("select");
+            select.setAttribute("aria-label", "Tài liệu cần thay thế");
+            select.append(new Option("Chọn tài liệu", ""), ...candidates.map((item) =>
+                new Option(`${item.filename} · Bản ${item.revision} · #${item.id}`, item.id)));
+            const replace = element("button", "Cập nhật tài liệu đã chọn", "quiet");
+            replace.type = "button";
+            replace.addEventListener("click", () => {
+                const target = candidates.find((item) => String(item.id) === select.value);
+                if (target && window.confirm("Phiên bản cũ sẽ bị xóa sau khi cập nhật thành công.")) {
+                    runAction(() => updateLibrary(file, target));
+                }
+            });
+            const create = element("button", "Tạo tài liệu độc lập", "quiet");
+            create.type = "button";
+            create.addEventListener("click", () => runAction(() => updateLibrary(file, null, true)));
+            $("#document-name-conflict").append(select, replace, create);
+        }
+    }
+}
+
+async function renderDocumentLibrary() {
+    const documents = await api("/documents");
+    $("#document-library").replaceChildren(...documents.map((document) => {
+        const row = element("li");
+        const link = element("a", document.filename);
+        link.href = `/api/attachments/${document.id}`;
+        const replacement = element("input");
+        replacement.type = "file";
+        replacement.accept = ".md,.pdf,.doc,.docx";
+        replacement.hidden = true;
+        const replace = element("button", "Thay thế", "quiet");
+        replace.type = "button";
+        replace.addEventListener("click", () => replacement.click());
+        replacement.addEventListener("change", () => {
+            const file = replacement.files[0];
+            replacement.value = "";
+            if (file && window.confirm("Phiên bản cũ sẽ bị xóa sau khi cập nhật thành công.")) {
+                runAction(() => updateLibrary(file, document));
+            }
+        });
+        const remove = element("button", "Xóa tài liệu", "quiet danger");
+        remove.type = "button";
+        remove.addEventListener("click", () => {
+            if (!window.confirm("Xóa tài liệu này sẽ đồng thời xóa kiến thức được học từ tài liệu. Hành động này không thể hoàn tác.")) return;
+            runAction(async () => {
+                await api(`/documents/${document.id}`, { method: "DELETE" });
+                $("#document-name-conflict").replaceChildren();
+                await renderDocumentLibrary();
+                await renderMemory();
+                $("#document-library-status").textContent = `Đã xóa “${document.filename}”.`;
+            });
+        });
+        row.append(link, element("span", ` · Bản ${document.revision} `), replace, replacement, remove);
+        return row;
+    }));
+}
+
+$("#document-library-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const file = $("#library-file").files[0];
+    if (file) runAction(() => updateLibrary(file));
+});
+
 memoryButton.addEventListener("click", () => runAction(async () => {
     if (!memoryView.hidden) {
         await openConversation(active?.id);
@@ -642,8 +757,94 @@ memoryButton.addEventListener("click", () => runAction(async () => {
     memoryButton.setAttribute("aria-current", "page");
     renderConversations();
     toggleSidebar(false);
+    try {
+        await api("/developer/status");
+        $("#developer-inspector").hidden = false;
+    } catch {
+        $("#developer-inspector").hidden = true;
+    }
+    await renderDocumentLibrary();
     await renderMemory();
 }));
+
+const developerPageSize = 20;
+let developerOffset = 0;
+let developerNext = null;
+let developerRequest = 0;
+
+async function loadDeveloperPage(offset = 0) {
+    const request = ++developerRequest;
+    const [dataset, kind] = $("#developer-dataset").value.split(":");
+    const canSearch = !["overview", "vectors"].includes(dataset);
+    $("#developer-query-label").hidden = !canSearch;
+    $("#developer-outcome-label").hidden = dataset !== "turns";
+    const query = new URLSearchParams({ limit: developerPageSize, offset,
+        q: canSearch ? $("#developer-query").value : "" });
+    if (kind) query.set("kind", kind);
+    if (dataset === "turns" && $("#developer-outcome").value) query.set("outcome", $("#developer-outcome").value);
+    const status = $("#developer-status");
+    const results = $("#developer-results");
+    const detail = $("#developer-detail");
+    const previousButton = $("#developer-previous");
+    const nextButton = $("#developer-next");
+    status.textContent = "Đang tải dữ liệu…";
+    results.replaceChildren();
+    detail.textContent = "";
+    detail.hidden = previousButton.hidden = nextButton.hidden = true;
+    try {
+        const data = await api("/developer/" + dataset + "?" + query);
+        if (request !== developerRequest) return;
+        if (!data.items) {
+            results.append(element("pre", JSON.stringify(data, null, 2), "document-text"));
+        } else {
+            developerOffset = offset;
+            developerNext = data.next_offset;
+            previousButton.hidden = offset === 0;
+            nextButton.hidden = developerNext === null;
+            for (const item of data.items) {
+                if (["documents", "memory", "chunks", "turns"].includes(dataset)) {
+                    const label = item.filename || item.source || item.question || ("#" + item.id);
+                    const button = element("button", "#" + item.id + " · " + label + (item.status ? " · " + item.status : ""), "quiet");
+                    button.type = "button";
+                    button.addEventListener("click", async () => {
+                        status.textContent = "Đang tải chi tiết…";
+                        try {
+                            const row = await api("/developer/" + dataset + "/" + item.id);
+                            if (request !== developerRequest) return;
+                            detail.textContent = JSON.stringify(row, null, 2);
+                            detail.hidden = false;
+                            status.textContent = "";
+                        } catch (error) {
+                            if (request === developerRequest) status.textContent = error.message;
+                        }
+                    });
+                    const line = element("p");
+                    line.append(button);
+                    results.append(line);
+                } else {
+                    results.append(element("pre", JSON.stringify(item, null, 2), "document-text"));
+                }
+            }
+            if (data.items.length === 0) results.append(element("p", "Không có dữ liệu phù hợp."));
+        }
+        status.textContent = "";
+    } catch (error) {
+        if (request === developerRequest) status.textContent = error.message;
+    }
+}
+
+$("#developer-inspector").addEventListener("toggle", (event) => {
+    if (event.currentTarget.open) loadDeveloperPage();
+});
+$("#developer-filter").addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadDeveloperPage();
+});
+$("#developer-dataset").addEventListener("change", () => loadDeveloperPage());
+$("#developer-previous").addEventListener("click", () => loadDeveloperPage(Math.max(0, developerOffset - developerPageSize)));
+$("#developer-next").addEventListener("click", () => {
+    if (developerNext !== null) loadDeveloperPage(developerNext);
+});
 
 const ruleKind = $("#rule-kind");
 const ruleTopic = $("#rule-topic");
@@ -751,10 +952,118 @@ $("#clear-memory").addEventListener("click", () => {
     });
 });
 
-runAction(async () => {
+async function openAccount(user) {
+    currentUser = user;
+    $("#account-name").textContent = user.username;
+    $("#auth-form").reset();
+    $("#auth-error").textContent = "";
+    $("#auth-view").hidden = true;
+    workspace.hidden = false;
+    await runAction(loadConversations);
+}
+
+async function loadConversations() {
     conversations = await api("/conversations");
     const requestedId = new URLSearchParams(location.search).get("conversation");
     const selected = conversations.find((item) => String(item.id) === requestedId) ?? conversations[0];
     if (selected) await openConversation(selected.id);
     else await createConversation();
+}
+
+function endAccountSession() {
+    if (accountRequests.signal.aborted) return;
+    workspace.hidden = true;
+    accountRequests.abort();
+    currentUser = active = editedRule = null;
+    conversations = [];
+    attachments = [];
+    memoryQuery = "";
+    pendingTurns.clear();
+    reprocessing.clear();
+    developerRequest++;
+    $("#developer-inspector").hidden = true;
+    $("#developer-inspector").open = false;
+    $("#developer-filter").reset();
+    for (const selector of ["#conversation-list", "#messages", "#pending-files", "#memory-list", "#memory-detail",
+        "#dynamic-rules", "#system-rules", "#account-name", "#conversation-title", "#rules-feedback",
+        "#memory-feedback", "#chat-error", "#document-library", "#document-library-status", "#document-name-conflict",
+        "#developer-results", "#developer-detail", "#developer-status"]) {
+        $(selector).replaceChildren();
+    }
+    for (const selector of ["#question", "#memory-search", "#rule-topic", "#document-file", "#library-file"]) {
+        $(selector).value = "";
+    }
+    location.replace("/");
+}
+
+accountChannel.addEventListener("message", endAccountSession);
+
+$("#auth-switch").addEventListener("click", () => {
+    registering = !registering;
+    const title = registering ? "Tạo tài khoản" : "Đăng nhập";
+    $("#auth-heading").textContent = title;
+    $("#auth-submit").textContent = title;
+    $("#auth-switch").textContent = registering ? "Quay lại đăng nhập" : "Tạo tài khoản";
+    $("#auth-name-label").firstChild.textContent = registering ? "Tên tài khoản" : "Tên tài khoản hoặc email";
+    $("#auth-password").autocomplete = registering ? "new-password" : "current-password";
+    for (const name of ["email", "confirm"]) {
+        $(`#auth-${name}-label`).hidden = !registering;
+        const input = $(`#auth-${name}`);
+        input.disabled = !registering;
+        input.required = registering;
+        input.value = "";
+    }
+    $("#auth-password").value = "";
+    $("#auth-error").textContent = "";
+});
+
+$("#auth-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = $("#auth-submit");
+    const toggle = $("#auth-switch");
+    const feedback = $("#auth-error");
+    const identity = $("#auth-name").value;
+    const password = $("#auth-password").value;
+    if (registering && password !== $("#auth-confirm").value) {
+        feedback.textContent = "Mật khẩu nhập lại không khớp.";
+        return;
+    }
+    submit.disabled = toggle.disabled = true;
+    feedback.textContent = "";
+    try {
+        if (registering) {
+            await api("/auth/register", jsonOptions("POST", { username: identity, email: $("#auth-email").value, password }));
+        }
+        const user = await api("/auth/login", jsonOptions("POST", { identity, password }));
+        accountChannel.postMessage("session-changed");
+        await openAccount(user);
+    } catch (error) {
+        feedback.textContent = error.message;
+        $("#auth-password").value = $("#auth-confirm").value = "";
+    } finally {
+        submit.disabled = toggle.disabled = false;
+    }
+});
+
+$("#logout").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await api("/auth/logout", { method: "POST" });
+        accountChannel.postMessage("session-changed");
+        endAccountSession();
+    } catch (error) {
+        if (error.status !== 401) {
+            chatError.textContent = error.message;
+            button.disabled = false;
+        }
+    }
+});
+
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) endAccountSession();
+});
+api("/auth/me").then(openAccount).catch((error) => {
+    $("#auth-view").hidden = false;
+    if (error.status !== 401) $("#auth-error").textContent = error.message;
 });

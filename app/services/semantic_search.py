@@ -16,6 +16,7 @@ from app.services.document_service import search_terms
 from app.services.document_outline import outline_request
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.scoped_scores import scope_for_source, score_scopes, score_value
+from app.services.developer_debug import enabled as debug_enabled, event
 
 logger = logging.getLogger(__name__)
 MODEL = "bge-m3"
@@ -125,8 +126,8 @@ def prioritize_evidence(question: str, ranked: list[dict], lexical: list[dict]) 
 
 
 class SemanticSearch:
-    def __init__(self, repo: ChatRepository, embedding: OllamaEmbedding | None = None) -> None:
-        self.repository = SemanticRepository(repo)
+    def __init__(self, repo: ChatRepository, embedding: OllamaEmbedding | None = None, *, vectors=None) -> None:
+        self.repository = SemanticRepository(repo, vectors)
         self.memory = MemoryRepository(repo)
         self.embedding = embedding or OllamaEmbedding(os.environ.get("CHATBOX_EMBEDDING_MODEL", MODEL))
         self.version: str | None = None
@@ -172,9 +173,12 @@ class SemanticSearch:
             self.refresh()
         return True
 
-    def start(self) -> None:
-        Thread(target=self.run, name="chatbox-index", daemon=True).start()
-        Thread(target=self.label_documents, name="chatbox-labels", daemon=True).start()
+    def start(self) -> tuple[Thread, Thread]:
+        index = Thread(target=self.run, name="chatbox-index", daemon=True)
+        labels = Thread(target=self.label_documents, name="chatbox-labels", daemon=True)
+        index.start()
+        labels.start()
+        return index, labels
 
     def run(self) -> None:
         while not self.stop.is_set():
@@ -262,7 +266,13 @@ class SemanticSearch:
             counts = {item_id: values for item_id, values in counts.items() if values["processing_key"] in processing_keys}
         status = self.status((generation, counts))
         version = status["model_version"]
+        if debug_enabled():
+            event("keyword", count=len(lexical), candidates=[
+                {key: row[key] for key in ("chunk_id", "memory_id", "processing_key", "bm25") if key in row}
+                for row in lexical[:12]
+            ], terms=sorted(terms), index_mode=status["mode"])
         if status["mode"] == "keyword" or version is None:
+            event("semantic", status="skipped", reason=status["reason"])
             return lexical, status
         try:
             vector = query_vectors.get((version, question)) if query_vectors is not None else None
@@ -271,6 +281,7 @@ class SemanticSearch:
                 if query_vectors is not None:
                     query_vectors[version, question] = vector
             if self.version != version or self.embedding.version() != version:
+                event("semantic", status="aborted", reason="model_version_changed")
                 return lexical, dict(status, mode="keyword", reason="Phiên bản mô hình vừa thay đổi.")
             nearest = self.repository.neighbors(version, vector, 24, processing_keys)
         except (EmbeddingError, VectorStoreError, sqlite3.DatabaseError, ValueError, TypeError) as error:
@@ -278,5 +289,16 @@ class SemanticSearch:
             if not isinstance(error, EmbeddingError):
                 self.error = reason
                 self.needs_reconcile.set()
+            event("semantic", status="failed", error=type(error).__name__, reason=reason)
             return lexical, dict(status, mode="keyword", reason=reason)
-        return prioritize_evidence(question, fuse(lexical, nearest, terms), lexical), status
+        ranked = prioritize_evidence(question, fuse(lexical, nearest, terms), lexical)
+        if debug_enabled():
+            event("semantic", status="completed", count=len(nearest), model=version, candidates=[
+                {key: row[key] for key in ("chunk_id", "memory_id", "processing_key", "similarity") if key in row}
+                for row in nearest[:12]
+            ])
+            event("hybrid", count=len(ranked), candidates=[
+                {key: row[key] for key in ("chunk_id", "lexical_rank", "semantic_rank", "rrf") if key in row}
+                for row in ranked[:12]
+            ])
+        return ranked, status

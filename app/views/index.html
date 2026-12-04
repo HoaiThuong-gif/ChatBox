@@ -9,7 +9,28 @@
     <script src="/static/chat.js?v=__JS_VERSION__" defer></script>
 </head>
 <body>
-    <div class="workspace">
+    <main id="auth-view" class="auth-view" hidden>
+        <form id="auth-form" class="auth-form">
+            <div class="brand"><span class="brand-mark" aria-hidden="true">C</span> Chatbox</div>
+            <h1 id="auth-heading">Đăng nhập</h1>
+            <label id="auth-name-label">Tên tài khoản hoặc email
+                <input id="auth-name" autocomplete="username" maxlength="254" required>
+            </label>
+            <label id="auth-email-label" hidden>Email
+                <input id="auth-email" type="email" autocomplete="email" maxlength="254" disabled>
+            </label>
+            <label>Mật khẩu
+                <input id="auth-password" type="password" autocomplete="current-password" maxlength="256" required>
+            </label>
+            <label id="auth-confirm-label" hidden>Nhập lại mật khẩu
+                <input id="auth-confirm" type="password" autocomplete="new-password" maxlength="256" disabled>
+            </label>
+            <p id="auth-error" role="alert"></p>
+            <button id="auth-submit" class="primary" type="submit">Đăng nhập</button>
+            <button id="auth-switch" class="quiet" type="button">Tạo tài khoản</button>
+        </form>
+    </main>
+    <div class="workspace" hidden>
         <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="Đóng thanh bên" hidden></button>
         <aside id="sidebar" class="sidebar" aria-label="Điều hướng">
             <div class="brand"><span class="brand-mark" aria-hidden="true">C</span> Chatbox</div>
@@ -29,6 +50,9 @@
                 <button id="menu-toggle" class="icon-button mobile-menu" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Mở thanh bên">☰</button>
                 <h1 id="conversation-title">Chatbox</h1>
                 <span class="model">Qwen2.5 · 3B</span>
+                <div class="account-actions"><span id="account-name"></span>
+                    <button id="logout" class="quiet" type="button">Đăng xuất</button>
+                </div>
                 <div id="conversation-actions" class="actions">
                     <button id="rename-conversation" class="quiet" type="button" disabled>Đổi tên</button>
                     <button id="delete-conversation" class="quiet danger" type="button" disabled>Xóa</button>
@@ -85,7 +109,7 @@
                             <option value="detailed">Chi tiết</option><option value="bullets">Danh sách</option></select>
                     </label>
                     <label>Phạm vi
-                        <select id="rule-scope"><option value="global">Toàn ứng dụng</option>
+                        <select id="rule-scope"><option value="global">Mọi hội thoại của tôi</option>
                             <option value="conversation">Hội thoại đang chọn</option></select>
                     </label>
                     <div class="actions">
@@ -101,10 +125,56 @@
                 <div class="memory-heading">
                     <div>
                         <h2>Kiến thức đã lưu</h2>
-                        <p>Tệp đính kèm được học tự động và dùng chung giữa các cuộc trò chuyện. Xóa tại đây gỡ kiến thức khỏi truy xuất. Bạn có thể đính kèm lại tệp gốc để học lại.</p>
+                        <p>Kiến thức được dùng giữa các cuộc trò chuyện của bạn. Để học lại một tệp đã quên, hãy gửi yêu cầu học kèm tệp.</p>
                     </div>
                     <button id="clear-memory" class="quiet danger" type="button">Xóa toàn bộ</button>
                 </div>
+                <details id="developer-inspector" class="memory-detail" hidden>
+                    <summary>Inspector dành cho developer</summary>
+                    <form id="developer-filter" class="actions">
+                        <label>Nhóm dữ liệu
+                            <select id="developer-dataset">
+                                <option value="overview">Tổng quan</option>
+                                <option value="documents">Tài liệu</option>
+                                <option value="memory">Memory</option>
+                                <option value="chunks">Chunks và FTS</option>
+                                <option value="vectors">Vector Chroma</option>
+                                <option value="cache:exact">Exact Cache</option>
+                                <option value="cache:semantic">Semantic Cache</option>
+                                <option value="cache:legacy">Legacy document cache</option>
+                                <option value="turns">Debug lượt trả lời</option>
+                            </select>
+                        </label>
+                        <label id="developer-query-label" hidden>Tìm <input id="developer-query" type="search" maxlength="200"></label>
+                        <label id="developer-outcome-label" hidden>Kết quả
+                            <select id="developer-outcome">
+                                <option value="">Tất cả</option>
+                                <option value="completed">Hoàn thành</option>
+                                <option value="clarification">Cần làm rõ</option>
+                                <option value="refusal">Thiếu căn cứ</option>
+                                <option value="failed">Lỗi</option>
+                            </select>
+                        </label>
+                        <button class="quiet" type="submit">Tải dữ liệu</button>
+                    </form>
+                    <p id="developer-status" role="status"></p>
+                    <div id="developer-results"></div>
+                    <div class="actions">
+                        <button id="developer-previous" class="quiet" type="button" hidden>Trang trước</button>
+                        <button id="developer-next" class="quiet" type="button" hidden>Trang sau</button>
+                    </div>
+                    <pre id="developer-detail" class="document-text" hidden></pre>
+                </details>
+                <section class="memory-detail" aria-label="Quản lý tài liệu">
+                    <h3>Tài liệu</h3>
+                    <form id="document-library-form" class="actions">
+                        <label>Thêm tài liệu <input id="library-file" type="file" accept=".md,.pdf,.doc,.docx" required></label>
+                        <button type="submit" class="quiet">Tải lên</button>
+                    </form>
+                    <p id="document-library-status" role="status"></p>
+                    <div id="document-name-conflict"></div>
+                    <ul id="document-library"></ul>
+                </section>
                 <form id="memory-search-form" class="memory-search">
                     <label class="visually-hidden" for="memory-search">Tìm trong Memory</label>
                     <input id="memory-search" type="search" placeholder="Tìm theo nguồn hoặc nội dung" maxlength="200">

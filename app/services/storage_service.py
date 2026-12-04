@@ -1,12 +1,19 @@
 import json
+import logging
+import os
+import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import PurePosixPath
+from uuid import uuid4
 
 from app.models.chat import DocumentChatResponse, EvidenceReply, SavedReply
 from app.repositories.chat_repository import ChatRepository, RepositoryError
-from app.repositories.memory_repository import MemoryRepository, memory_lock
+from app.repositories.memory_repository import MemoryRepository
+from app.repositories.chroma_repository import VectorStoreError
+from app.repositories.semantic_repository import CHUNKS, embedding_input, input_hash
 from app.services import ollama_service
 from app.services.document_service import (
     DOCUMENT_EXTENSIONS,
@@ -22,6 +29,8 @@ from app.services.document_service import (
 from app.services.scoped_scores import answer_scoped_scores, score_scopes
 from app.services.conversation_context import bounded_messages, interpret
 from app.services.source_relevance import PROFILE
+
+logger = logging.getLogger(__name__)
 
 
 def prepare_document(filename: str, content: bytes) -> dict:
@@ -48,31 +57,121 @@ def extraction_warning(processed) -> str | None:
     return "\n".join(warnings) or None
 
 
+def _stored_document(db, document, status: str) -> dict:
+    memory = db.execute("SELECT id, review_reason FROM memory_items WHERE processing_key=?",
+                        (document["processing_key"],)).fetchone()
+    return dict(document, memory_id=memory["id"] if memory else None,
+                review_reason=memory["review_reason"] if memory else None, operation=status)
+
+
+def _stage_vectors(semantic, item: dict) -> tuple[str, dict]:
+    if semantic is None:
+        raise RepositoryError("Semantic indexing is required for replacement.", 503)
+    version = semantic.embedding.version()
+    inputs = {}
+    for chunk, _ in item["chunks"]:
+        row = {"source": item["source"], "context": chunk.context, "text": chunk.text}
+        inputs[input_hash(row)] = embedding_input(row)
+    vectors = {}
+    hashes = list(inputs)
+    for offset in range(0, len(hashes), 16):
+        batch = hashes[offset:offset + 16]
+        vectors.update(zip(batch, semantic.embedding.embed([inputs[key] for key in batch], timeout=45), strict=True))
+    if semantic.embedding.version() != version:
+        raise RepositoryError("Embedding model changed during replacement. Please retry.", 409)
+    return version, vectors
+
+
 def store_document(repo: ChatRepository, filename: str, content: bytes, document_id: int | None = None,
-                   *, reuse: bool = False, learn: bool = True, conversation_id: int | None = None) -> dict:
+                   *, reuse: bool = False, learn: bool = True, conversation_id: int | None = None,
+                   independent: bool = False, semantic=None, expected_revision: int | None = None) -> dict:
     extension = PurePosixPath(filename).suffix.lower()
     if extension not in DOCUMENT_EXTENSIONS:
         raise ValueError("Vui lòng chọn file .md, .pdf, .doc hoặc .docx.")
     content_hash = sha256(content).hexdigest()
     processing_key = f"{extraction_version(extension)}:{extension}:{content_hash}"
-    if reuse and document_id is None:
-        with repo.connect() as db:
-            duplicate = repo.find_duplicate_document(db, content_hash, extension)
+    with repo.connect() as db:
+        old = repo.require_document(db, document_id) if document_id is not None else None
+        duplicate = repo.find_duplicate_document(db, content_hash)
+        if old is not None:
+            if expected_revision is not None and old["revision"] != expected_revision:
+                raise RepositoryError("Document changed. Refresh before replacing it.", 409)
+            if db.execute("SELECT content_sha256 FROM document_texts WHERE processing_key=?",
+                          (old["processing_key"],)).fetchone()[0] == content_hash:
+                return _stored_document(db, old, "unchanged")
+        elif reuse:
             if duplicate is not None:
-                processing_key = duplicate["processing_key"]
-    existing = repo.get_processed_document(processing_key)
+                return _stored_document(db, duplicate, "duplicate")
+            repo.check_document_name(db, filename, independent)
+        if duplicate and old is not None and PurePosixPath(duplicate["storage_name"]).suffix == extension:
+            processing_key = duplicate["processing_key"]
+        existing = db.execute("SELECT * FROM document_texts WHERE processing_key=?", (processing_key,)).fetchone()
+        known_memory = db.execute("SELECT source FROM memory_items WHERE processing_key=?", (processing_key,)).fetchone()
     processed = dict(existing) if existing is not None else prepare_document(filename, content)
+    warning = extraction_warning(processed)
+    chunks = [DocumentChunk(**chunk) for chunk in json.loads(processed["chunks_json"])]
+    item = document_memory_item(known_memory["source"] if known_memory else filename,
+                                processed["processing_key"], chunks, warning)
+    if old is not None and (warning or not chunks):
+        raise ValueError(warning or "The replacement contains no usable content.")
     memory = MemoryRepository(repo)
-    with memory_lock:
-        # Lấy đúng phiên bản đã được ghi, kể cả khi trùng với bản vừa xử lý lại.
-        stored = repo.save_document(filename, extension, content, processed, document_id, reuse=reuse)
-        processed = repo.get_processed_document(stored["processing_key"])
-        warning = memory.document_review(stored["processing_key"]) or extraction_warning(processed)
-        stored["review_reason"] = warning
-        if learn:
-            chunks = [DocumentChunk(**chunk) for chunk in json.loads(processed["chunks_json"])]
-            item = document_memory_item(stored["filename"], stored["processing_key"], chunks, warning)
-            stored["memory_id"] = memory.learn_upload(item, conversation_id)
+    storage_name = f"{uuid4().hex}{extension}"
+    path = repo.uploads / storage_name
+    published_file = False
+    try:
+        version, vectors = _stage_vectors(semantic, item) if old is not None else (None, {})
+        vector_store = semantic.repository.vectors if version else None
+        with (vector_store.lock if vector_store else nullcontext()):
+            if vector_store:
+                vector_store.prepare(version)
+                vector_store.upsert(version, vectors)
+                if set(vectors) != vector_store.existing(version, set(vectors)):
+                    raise VectorStoreError("Could not verify replacement vectors.")
+            with repo.connect(write=True) as db:
+                if old is not None:
+                    current = repo.require_document(db, document_id)
+                    if (current["revision"], current["processing_key"]) != (old["revision"], old["processing_key"]):
+                        raise RepositoryError("Document changed while preparing the replacement.", 409)
+                elif reuse:
+                    duplicate = repo.find_duplicate_document(db, content_hash)
+                    if duplicate is not None:
+                        return _stored_document(db, duplicate, "duplicate")
+                    repo.check_document_name(db, filename, independent)
+                repo.save_processed_document(db, processed)
+                with path.open("xb") as stream:
+                    published_file = True
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if old is None:
+                    document_id = db.execute("""INSERT INTO documents(filename,storage_name,byte_size,processing_key)
+                        VALUES (?,?,?,?)""", (filename, storage_name, len(content), item["processing_key"])).lastrowid
+                else:
+                    db.execute("""UPDATE documents SET filename=?,storage_name=?,byte_size=?,processing_key=?,
+                        revision=revision+1 WHERE id=?""",
+                               (filename, storage_name, len(content), item["processing_key"], document_id))
+                if learn or old is not None:
+                    memory.learn_items(db, conversation_id, [item])
+                stored = _stored_document(db, repo.require_document(db, document_id),
+                                          "replaced" if old is not None else "created")
+                if vector_store:
+                    rows = [dict(row) for row in db.execute(f"{CHUNKS} WHERE i.id=?", (stored["memory_id"],))]
+                    if not rows or {input_hash(row) for row in rows} != set(vectors) or stored["review_reason"]:
+                        raise RepositoryError("Replacement evidence changed during staging. Please retry.", 409)
+                    semantic.repository.commit_links(db, version, rows)
+                    repo.retire_document(db, old)
+    except BaseException:
+        if published_file:
+            try:
+                repo.cleanup_uploads()
+            except (OSError, sqlite3.DatabaseError):
+                logger.warning("Upload cleanup deferred after interrupted document write")
+        if old is not None and semantic is not None:
+            semantic.needs_reconcile.set()
+        raise
+    if old is not None:
+        repo.remove_upload(repo.uploads / old["storage_name"])
+    stored["review_reason"] = stored["review_reason"] or warning
     return stored
 
 

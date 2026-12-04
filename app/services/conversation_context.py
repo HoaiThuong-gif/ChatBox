@@ -5,6 +5,7 @@ from app.repositories.chat_repository import ChatRepository
 from app.services.document_service import normalized_words
 from app.services.ollama_service import OllamaService
 from app.services.scoped_scores import score_scopes
+from app.services.developer_debug import event
 
 CONTEXT_CHARS = 2600
 FOLLOW_UP = re.compile(
@@ -88,13 +89,17 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     followup = bool(FOLLOW_UP.search(text) or re.search(r"\b(?:it|they)\b", question, re.I)
                     or (len(text.split()) <= 5 and (SHORT_REFERENCE.search(text) or SHORT_CLARIFICATION.search(text))))
     if AMBIGUOUS_SCORE.search(text) and not score_scopes(question) and not followup:
+        event("context_guard", decision="ambiguous_score")
         return QuestionIntent(clarification="Bạn muốn hỏi ngưỡng điểm học tập, điểm rèn luyện hay tiêu chí điểm khác?")
     multi = split_count == 1 and bool(EXTRA_REQUEST.search(text) or SECOND_REQUEST.search(text))
+    event("context_analysis", followup=followup, multi=multi, structural_parts=split_count)
     if multi and not followup:
         explicit = NAMED_REQUIREMENT.split(question)
         if len(explicit) > 1 and all(len(normalized_words(part)) >= 4 for part in explicit):
+            event("context_guard", decision="explicit_named_split", parts=explicit)
             return QuestionIntent(question=question, requirements=explicit)
     if not followup and not multi:
+        event("context_guard", decision="use_original_question")
         return QuestionIntent(question=question)
 
     history = []
@@ -102,6 +107,7 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     if followup:
         recent = list(reversed(repo.recent_context(conversation_id, grounded=True)))
         if recent and recent[0]["clarification"] and not SHORT_CLARIFICATION.search(text):
+            event("context_guard", decision="prior_clarification_reused")
             return QuestionIntent(clarification=recent[0]["clarification"])
         for row in recent:
             intent = previous_intent(row, revision)[:min(budget, 600)]
@@ -111,8 +117,10 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
             if budget <= 0:
                 break
         if not history:
+            event("context_guard", decision="missing_followup_context")
             return QuestionIntent(clarification=UNKNOWN)
         if scoped := inherit_scope(question, history):
+            event("context_guard", decision="inherit_scope")
             return scoped
         if referent := SAME_REFERENT.fullmatch(question):
             base = history[0]["intent"]
@@ -123,20 +131,27 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
                 return QuestionIntent(question=base)
 
     result = ollama.interpret_question(question, history)
+    event("context_qwen_result", history_count=len(history), question=result.question,
+          parts=result.requirements, clarification=result.clarification)
     if result.clarification:
         return QuestionIntent(clarification=result.clarification)
     allowed = numeric_values(question) | numeric_values(" ".join(
         f"{row['intent']} {row.get('verified_scale', '')}" for row in history))
     if not result.question or not numeric_values(question) <= numeric_values(result.question) <= allowed:
+        event("context_guard", decision="rewrite_numeric_validation_failed")
         return QuestionIntent(clarification=UNKNOWN)
     if NEGATIVE.search(text) and not NEGATIVE.search(" ".join(normalized_words(result.question))):
+        event("context_guard", decision="rewrite_negation_lost")
         return QuestionIntent(clarification=UNKNOWN)
     rewritten = " ".join(normalized_words(result.question))
     if followup and FOLLOW_UP.search(rewritten):
+        event("context_guard", decision="unresolved_followup")
         return QuestionIntent(clarification=UNKNOWN)
     if any(" ".join(normalized_words(match[0])) not in rewritten for match in SCOPE_PHRASE.finditer(question)):
+        event("context_guard", decision="rewrite_scope_lost")
         return QuestionIntent(clarification=UNKNOWN)
     if any(match[0] not in rewritten for match in EXPLICIT_CONDITION.finditer(text)):
+        event("context_guard", decision="rewrite_condition_lost")
         return QuestionIntent(clarification=UNKNOWN)
     if multi:
         requirements = [part.strip() for part in result.requirements if part.strip()]
@@ -147,6 +162,7 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
         if len(set(requirements)) < 2 or numeric_values(combined) != numeric_values(question) or (
             NEGATIVE.search(text) and not NEGATIVE.search(" ".join(normalized_words(combined)))
         ) or (clause_terms and len(clause_terms & combined_words) * 2 < len(clause_terms)):
+            event("context_guard", decision="requirements_validation_failed", parts=requirements)
             return QuestionIntent(clarification="Bạn có thể tách các yêu cầu cần trả lời thành từng câu không?")
         return QuestionIntent(question=question, requirements=requirements)
     return QuestionIntent(question=result.question)

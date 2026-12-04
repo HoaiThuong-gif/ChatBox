@@ -12,6 +12,7 @@ from app.repositories.chroma_repository import ChromaRepository, VectorStoreErro
 from app.repositories.semantic_cache_repository import SemanticCacheRepository
 from app.services.ollama_service import OLLAMA_MODEL
 from app.services.semantic_search import EmbeddingError, SemanticSearch
+from app.services.developer_debug import event
 
 logger = logging.getLogger(__name__)
 TEMPORARY = re.compile(r"\b(?:hiện tại|mới nhất|hôm nay|hôm qua|ngày mai|tuần này|năm nay|currently|latest|today|tomorrow|now)\b", re.I)
@@ -49,10 +50,10 @@ class CacheVectors(ChromaRepository):
 
 
 class SemanticCache:
-    def __init__(self, semantic: SemanticSearch) -> None:
+    def __init__(self, semantic: SemanticSearch, *, vectors=None) -> None:
         self.semantic = semantic
         self.repository = SemanticCacheRepository(semantic.memory.chat)
-        self.vectors = CacheVectors(semantic.memory.chat.database.parent / "chroma-cache")
+        self.vectors = vectors or CacheVectors(semantic.memory.chat.database.parent / "chroma-cache")
         self.stop = Event()
 
     def models(self) -> tuple[str | None, str | None]:
@@ -78,9 +79,11 @@ class SemanticCache:
             if not self.repository.contains_partition(key):
                 return None, None
         except sqlite3.DatabaseError:
+            event("semantic_cache_lookup", status="failed", step="partition_check")
             return None, None
         query_vector = self.vector(question, version)
         if query_vector is None:
+            event("semantic_cache_lookup", status="aborted", reason="query_vector_unavailable")
             return None, None
         try:
             for candidate, _ in self.vectors.nearest(version,query_vector[1],8,partition=key):

@@ -12,6 +12,12 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.auth-view { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+.auth-form { display: grid; gap: .85rem; width: min(100%, 26rem); padding: 1.5rem; border: 1px solid var(--line); border-radius: 1rem; }
+.auth-form h1, .auth-form p { margin: 0; }
+.auth-form label { display: grid; gap: .35rem; }
+.auth-form input { padding: .65rem; border: 1px solid var(--line); border-radius: .45rem; font: inherit; }
+.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; overflow-wrap: anywhere; }
 body { margin: 0; }
 button, input, select, textarea { font: inherit; }
 button, select, summary { cursor: pointer; }

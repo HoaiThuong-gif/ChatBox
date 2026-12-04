@@ -2,18 +2,20 @@ import os
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_urlsafe
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.controllers.auth_controller import HASHER, router as auth_router
 from app.controllers.chat_controller import STATIC_DIR, router
-from app.repositories.chat_repository import ChatRepository, RepositoryError
-from app.services.memory_service import sync_legacy_documents
-from app.services.memory_snapshot import MemorySnapshots
+from app.controllers.inspector_controller import router as inspector_router
+from app.repositories.auth_repository import AuthRepository
+from app.repositories.chat_repository import RepositoryError
+from app.services.account_workspaces import AccountWorkspaces
 from app.services.document_service import RETRIEVAL_VERSION
-from app.services.semantic_search import SemanticSearch
-from app.services.semantic_cache import SemanticCache
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -30,30 +32,27 @@ def backend_build() -> str:
 async def lifespan(application: FastAPI):
     data_override = os.environ.get("CHATBOX_DATA_DIR")
     data_dir = Path(data_override).resolve() if data_override else PROJECT_DIR / "data"
-    uploads = data_dir / "uploads" if data_override else PROJECT_DIR / "uploads"
-    repository = ChatRepository(data_dir / "chatbox.sqlite3", uploads)
-    repository.initialize()
-    sync_legacy_documents(repository)
-    application.state.repository = repository
+    ttl = int(os.environ.get("CHATBOX_SESSION_TTL_SECONDS", "604800"))
+    if not 60 <= ttl <= 30 * 86400:
+        raise ValueError("CHATBOX_SESSION_TTL_SECONDS must be between 60 and 2592000")
+    secure = os.environ.get("CHATBOX_SECURE_COOKIE", "1")
+    if secure not in {"0", "1"}:
+        raise ValueError("CHATBOX_SECURE_COOKIE must be 0 or 1")
+    workspaces = AccountWorkspaces(data_dir)
+    auth = AuthRepository(workspaces.database)
+    auth.initialize()
+    application.state.auth = auth
+    application.state.accounts = workspaces
+    application.state.session_ttl = ttl
+    application.state.secure_cookie = secure == "1"
+    application.state.dummy_password_hash = HASHER.hash(token_urlsafe(32))
     application.state.build = backend_build()
-    semantic = SemanticSearch(repository)
-    application.state.semantic = semantic
-    semantic_cache = SemanticCache(semantic)
-    application.state.semantic_cache = semantic_cache
-    snapshots = MemorySnapshots(repository)
-    application.state.snapshots = snapshots
-    semantic.start()
-    cache_worker = semantic_cache.start()
-    snapshot_worker = snapshots.start()
     try:
+        for owner in auth.active_owners():
+            workspaces.get(owner)
         yield
     finally:
-        semantic.stop.set()
-        semantic_cache.stop.set()
-        snapshots.stop.set()
-        snapshots.wake.set()
-        snapshot_worker.join(timeout=5)
-        cache_worker.join(timeout=5)
+        workspaces.close()
 
 
 app = FastAPI(title="Chatbot AI", lifespan=lifespan)
@@ -66,7 +65,27 @@ def backend_version(request: Request) -> dict:
 
 @app.exception_handler(RepositoryError)
 async def handle_repository_error(_request: Request, error: RepositoryError) -> JSONResponse:
-    return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
+    content = {"detail": str(error)}
+    if error.code:
+        content["code"] = error.code
+    return JSONResponse(status_code=error.status_code, content=content)
 
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:
+    errors = [{key: item[key] for key in ("loc", "msg", "type")} for item in error.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+@app.middleware("http")
+async def api_cache_control(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.include_router(auth_router)
 app.include_router(router)
+app.include_router(inspector_router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
