@@ -28,9 +28,10 @@ def fixture(name):
     return (HERE / "fixtures" / name).read_bytes()
 
 
-def upload(client, name, content=None, replace=None):
+def upload(client, name, content=None, replace=None, *, independent=False):
     files = {"document": (name, fixture(name) if content is None else content)}
-    response = (client.post("/api/documents", files=files) if replace is None else
+    response = (client.post("/api/documents", files=files, data={"independent": "true"} if independent else None)
+                if replace is None else
                 client.put(f"/api/documents/{replace}", files=files))
     response.raise_for_status()
     return response.json()
@@ -126,7 +127,7 @@ def version_fixture(client, stage, state):
     operations = {
         "v1": lambda: upload(client, old),
         "duplicate": lambda: upload(client, old),
-        "same_name": lambda: upload(client, old, fixture(new)),
+        "same_name": lambda: upload(client, old, fixture(new), independent=True),
         "different_name": lambda: upload(client, new),
         "replace": lambda: upload(client, old, fixture(new), replace=state["v1"]["id"]),
     }

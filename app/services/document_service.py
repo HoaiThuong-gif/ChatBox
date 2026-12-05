@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding, EvidenceReply
 from app.services.document_chunks import CHUNK_CHARS, SENTENCE_BREAK, DocumentChunk, split_document
-from app.services.ollama_service import OllamaService
+from app.services.ollama_service import OllamaError, OllamaService
 from app.services.developer_debug import enabled as debug_enabled, event
 from app.services.pdf_reader import read_pdf
 from app.services.word_reader import read_docx, read_legacy_doc
@@ -22,13 +22,36 @@ MAX_CANDIDATES = 5
 EVIDENCE_BATCH_SIZE = 8
 DOCUMENT_EXTENSIONS = {".md", ".pdf", ".doc", ".docx"}
 # Tăng phiên bản khi cách đọc hoặc cách chia đoạn thay đổi.
-EXTRACTION_VERSION = "extraction-6"
-RETRIEVAL_VERSION = "hybrid-4-routing"
+EXTRACTION_VERSION = "extraction-8"
+RETRIEVAL_VERSION = "hybrid-7-evidence-constraints"
 NO_EVIDENCE = "Không đủ thông tin trong tài liệu để trả lời câu hỏi này."
 QUANTITY_IN_SENTENCE = re.compile(
-    r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)(?=\s*(?:%|/\d|\s(?:ngày|tuần|tháng|giờ|phút|giây|"
+    r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)(?=\s*(?:%|/\d|\s(?:ngày|tuần|tháng|năm|giờ|phút|giây|"
     r"điểm|máy|người|hồ sơ|tín chỉ|đồng|kg|km|GB|MB)\b))", re.IGNORECASE,
 )
+CALENDAR_YEAR = re.compile(r"\b(?:nam|year) (20\d{2})\b")
+CLOCK = r"(\d{1,2})(?::([0-5]\d)|\s+(?:giờ|gio)(?:\s+([0-5]?\d)\s+phút)?)"
+REQUESTED_CLOCK = re.compile(r"\b(?:đến|den|until)\s+" + CLOCK + r"(?!\d)", re.I)
+NARROW_ATTRIBUTES = re.compile(r"\b(?:rut tien mat|cash withdrawal|withdraw cash|ma mo (?:ket|cua)|"
+                               r"(?:safe|door) access code|cpu .{0,24} loi|cpu cores)\b")
+
+
+def explicit_evidence_scope(question: str, source: DocumentSource, excerpt: str) -> bool:
+    year = CALENDAR_YEAR.search(" ".join(normalized_words(question)))
+    if year:
+        years = CALENDAR_YEAR.findall(" ".join(normalized_words(excerpt)))
+        if not years:
+            years = CALENDAR_YEAR.findall(" ".join(normalized_words(source.excerpt)))
+        if not years:
+            years = re.findall(r"\b20\d{2}\b", source.context)
+        if set(years) != {year[1]}:
+            return False
+    clock = REQUESTED_CLOCK.search(question)
+    if clock:
+        expected = (int(clock[1]), int(clock[2] or clock[3] or 0))
+        return any((int(match[1]), int(match[2] or match[3] or 0)) == expected
+                   for match in re.finditer(CLOCK, excerpt, re.I))
+    return True
 STOP_WORDS = set(
     "ai ay bao bi bo cac cai can cho co cua da dang dau day den duoc gi hay hon khac khi "
     "la lai lam luc moi mot nao nay nhieu nhung noi o phai ra roi sao se theo thi "
@@ -58,8 +81,9 @@ def process_document(filename: str, content: bytes) -> ProcessedDocument:
     pages, report = None, None
     if extension == ".pdf":
         pages, report = read_pdf(content, MAX_PDF_PAGES, MAX_TEXT_CHARS)
-        text = "\n\n".join(pages)
         chunks = split_document(pages, report)
+        text = "\n\n".join(page if not chunks or entry["status"] == "ok" else ""
+                            for page, entry in zip(pages, report, strict=True))
     else:
         readers = {".md": read_markdown, ".doc": read_legacy_doc, ".docx": read_docx}
         reader = readers.get(extension)
@@ -68,7 +92,7 @@ def process_document(filename: str, content: bytes) -> ProcessedDocument:
         text = reader(content)
         if len(text) > MAX_TEXT_CHARS:
             raise ValueError("Tài liệu vượt quá 250.000 ký tự.")
-        chunks = split_document([text])
+        chunks = split_document([text], markdown=extension == ".md")
 
     if not text.strip() and not (report and any(page["warning"] for page in report)):
         if extension == ".pdf":
@@ -177,6 +201,9 @@ def answer_from_sources(
 ) -> DocumentChatResponse:
     insufficient = assess_evidence(DocumentChatResponse(answer=NO_EVIDENCE), question, "missing",
                                    "Chưa xác minh được đoạn nào trực tiếp trả lời yêu cầu.")
+    if debug_enabled():
+        event("evidence_shortlist", candidates=[{"chunk_id": source.chunk_id, "filename": source.filename,
+                                                  "excerpt": source.excerpt} for source in candidates])
     identifiers = {word for word in normalized_words(question) if len(word) >= 3
                    and any(c.isalpha() for c in word) and any(c.isdigit() for c in word)}
     if identifiers:
@@ -350,6 +377,9 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         if not quote or quote not in excerpt:
             event("evidence_rejected", reason="quote_not_in_excerpt", chunk_id=source.chunk_id, position=item.source)
             continue
+        if not is_summary_request(question) and not explicit_evidence_scope(question, source, quote):
+            event("evidence_rejected", reason="explicit_time_scope", chunk_id=source.chunk_id)
+            continue
         if quote not in quotes:
             quotes.append(quote)
         previous = sources.get(item.source)
@@ -370,6 +400,19 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
         if len(question_terms) >= 4 and 2 * verified_matches < len(question_terms) and not semantic_support:
             event("evidence_rejected", reason="quote_term_coverage", matched=verified_matches, total=len(question_terms))
             return None
+        # Named anchors found in supplied excerpts must be present in the selected evidence.
+        from app.services.conversation_context import named_spans
+        # Alphanumeric identifiers have their own guard. A name span can end before its digits.
+        names = [set(normalized_words(question[begin:end])) for begin, end in named_spans(question)
+                 if (end == len(question) or not question[end].isdigit())
+                 and (begin == 0 or not question[begin-1].isdigit())]
+        if len(names) == 1:
+            explicit = any(names[0] <= set(normalized_words(c.excerpt)) for c in candidates)
+            if not any(names[0] <= set(normalized_words(
+                source.excerpt if explicit else f"{source.excerpt} {source.context}"
+            )) for source in sources.values()):
+                event("evidence_rejected", reason="different_named_entity")
+                return None
     answer = "\n\n".join(quotes)
     selected = list(sources.values())
     conflicts = conflicting_quantities(selected, candidates) or conflicting_polarities(selected)
@@ -387,11 +430,21 @@ def verify_evidence(question: str, candidates: list[DocumentSource], ollama: Oll
     if not partial and not is_summary_request(question):
         conditional = re.search(r"\b(?:neu|chi khi|ngoai tru|dong thoi|truong hop|provided that|unless)\b",
                                 " ".join(normalized_words(question)))
-        if conditional and not ollama.quotes_support(question, [
-            {"quote": source.quote, "context": source.context} for source in selected
-        ]):
-            event("evidence_rejected", reason="conditional_quote_verification")
-            return None
+        topic_terms = search_terms(" ".join(source.context for source in selected))
+        focused = question_terms - topic_terms
+        quote_terms = search_terms(" ".join(quotes))
+        weak_quote = (NARROW_ATTRIBUTES.search(" ".join(normalized_words(question)))
+                      and len(focused) >= 3 and 2 * len(focused & quote_terms) < len(focused))
+        if conditional or weak_quote:
+            try:
+                supported = ollama.quotes_support(question, [
+                    {"quote": source.quote, "context": source.context} for source in selected
+                ])
+            except OllamaError:
+                supported = False
+            if not supported:
+                event("evidence_rejected", reason="conditional_quote_verification" if conditional else "focused_quote_verification")
+                return None
     if partial:
         reason = "Đã kiểm tra nguyên văn trích dẫn. Phạm vi kiểm chứng giới hạn trong nhóm nguồn này."
     else:

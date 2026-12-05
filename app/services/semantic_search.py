@@ -14,6 +14,7 @@ from app.repositories.memory_repository import MemoryRepository
 from app.repositories.semantic_repository import SemanticRepository, embedding_input, input_hash
 from app.services.document_service import search_terms
 from app.services.document_outline import outline_request
+from app.services.knowledge_taxonomy import TAXONOMY_VERSION, classify_query
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.scoped_scores import scope_for_source, score_scopes, score_value
 from app.services.developer_debug import enabled as debug_enabled, event
@@ -260,6 +261,7 @@ class SemanticSearch:
 
     def recall(self, question: str, terms: set[str],
                processing_keys: set[str] | None = None, *, query_vectors=None) -> tuple[list[dict], dict]:
+        query_domains = classify_query(question)
         lexical = self.memory.recall(terms, processing_keys)[1]
         generation, counts = self.snapshot()
         if processing_keys is not None:
@@ -267,6 +269,9 @@ class SemanticSearch:
         status = self.status((generation, counts))
         version = status["model_version"]
         if debug_enabled():
+            event("domain_classification", taxonomy_version=TAXONOMY_VERSION, requirement=question,
+                  domains=query_domains, scope="selected" if processing_keys is not None else "owner",
+                  strategy="existing_hybrid", fallback=False, reason="domain_narrowing_not_enabled")
             event("keyword", count=len(lexical), candidates=[
                 {key: row[key] for key in ("chunk_id", "memory_id", "processing_key", "bm25") if key in row}
                 for row in lexical[:12]
@@ -293,6 +298,13 @@ class SemanticSearch:
             return lexical, dict(status, mode="keyword", reason=reason)
         ranked = prioritize_evidence(question, fuse(lexical, nearest, terms), lexical)
         if debug_enabled():
+            matches = []
+            for row in ranked[:12]:
+                labels = json.loads(row.get("metadata_json") or "null") or {}
+                domain_ids = [domain["id"] for domain in labels.get("domains", [])]
+                matches.append({"chunk_id": row["chunk_id"], "domains": domain_ids,
+                                "domain_match": bool((set(query_domains) - {"unknown"}) & set(domain_ids))})
+            event("domain_candidates", before=len(ranked), after=len(ranked), candidates=matches)
             event("semantic", status="completed", count=len(nearest), model=version, candidates=[
                 {key: row[key] for key in ("chunk_id", "memory_id", "processing_key", "similarity") if key in row}
                 for row in nearest[:12]

@@ -50,8 +50,11 @@ def answer_outline(repo: ChatRepository, question: str, attachments: list[dict],
         if data is None or data["review_reason"]:
             continue
         pages = json.loads(data["pages_json"]) if data["pages_json"] is not None else [data["extracted_text"]]
+        reports = json.loads(data["report_json"] or "null")
         groups = {}
         for page, text in enumerate(pages, 1 if data["pages_json"] is not None else 0):
+            if reports is not None and reports[page - 1]["status"] != "ok":
+                continue
             for raw in text.splitlines():
                 line = raw.strip()
                 heading = heading_level(line)

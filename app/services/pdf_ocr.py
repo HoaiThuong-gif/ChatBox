@@ -6,6 +6,7 @@ from csv import QUOTE_NONE, DictReader
 from io import StringIO
 from math import sqrt
 from pathlib import Path
+from time import monotonic
 from unicodedata import name
 
 import pymupdf
@@ -27,7 +28,7 @@ def needs_ocr(text: str) -> bool:
     return mixed >= max(2, len(words) / 40)
 
 
-def ocr_candidates(page) -> list[tuple[str, float]]:
+def ocr_candidates(page, *, rotation=0, deadline=None) -> list[tuple[str, float]]:
     configured = os.environ.get("TESSERACT_PATH")
     candidates = [
         configured or shutil.which("tesseract"),
@@ -41,13 +42,15 @@ def ocr_candidates(page) -> list[tuple[str, float]]:
     dpi = min(300, int(72 * sqrt(10_000_000 / max(area, 1))))
     if dpi < 85:
         raise ValueError("Kích thước trang PDF quá lớn để OCR an toàn. Hãy thu nhỏ trang trước.")
-    image = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("png")
+    matrix = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rotation)
+    image = page.get_pixmap(matrix=matrix, colorspace=pymupdf.csGRAY).tobytes("png")
+    deadline = deadline if deadline is not None else monotonic() + 35
     candidates = []
     for segmentation in ("3", "6"):
         try:
             result = subprocess.run(
                 [str(executable), "stdin", "stdout", "-l", "vie+eng", "--dpi", str(dpi), "--psm", segmentation, "tsv"],
-                input=image, capture_output=True, check=True, timeout=35,
+                input=image, capture_output=True, check=True, timeout=max(0.01, deadline - monotonic()),
                 env={**os.environ, "OMP_THREAD_LIMIT": os.environ.get("OMP_THREAD_LIMIT", "1")},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )

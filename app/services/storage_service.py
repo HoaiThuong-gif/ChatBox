@@ -57,11 +57,25 @@ def extraction_warning(processed) -> str | None:
     return "\n".join(warnings) or None
 
 
+def blocking_extraction_warning(processed) -> str | None:
+    warning = extraction_warning(processed)
+    explicit_review = "review_reason" in processed.keys() and processed["review_reason"]
+    if (warning and not explicit_review and processed["report_json"] is not None
+            and processed["processing_key"].startswith(("extraction-7:.pdf:", f"{extraction_version('.pdf')}:.pdf:"))
+            and json.loads(processed["chunks_json"])):
+        return None
+    return warning
+
+
 def _stored_document(db, document, status: str) -> dict:
     memory = db.execute("SELECT id, review_reason FROM memory_items WHERE processing_key=?",
                         (document["processing_key"],)).fetchone()
+    processed = db.execute("""SELECT processing_key, report_json, review_reason, chunks_json FROM document_texts
+                           WHERE processing_key=?""",
+                           (document["processing_key"],)).fetchone()
     return dict(document, memory_id=memory["id"] if memory else None,
-                review_reason=memory["review_reason"] if memory else None, operation=status)
+                review_reason=(memory["review_reason"] if memory else None) or blocking_extraction_warning(processed),
+                extraction_warning=extraction_warning(processed), operation=status)
 
 
 def _stage_vectors(semantic, item: dict) -> tuple[str, dict]:
@@ -108,12 +122,14 @@ def store_document(repo: ChatRepository, filename: str, content: bytes, document
         existing = db.execute("SELECT * FROM document_texts WHERE processing_key=?", (processing_key,)).fetchone()
         known_memory = db.execute("SELECT source FROM memory_items WHERE processing_key=?", (processing_key,)).fetchone()
     processed = dict(existing) if existing is not None else prepare_document(filename, content)
-    warning = extraction_warning(processed)
+    warning = blocking_extraction_warning(processed)
     chunks = [DocumentChunk(**chunk) for chunk in json.loads(processed["chunks_json"])]
     item = document_memory_item(known_memory["source"] if known_memory else filename,
                                 processed["processing_key"], chunks, warning)
-    if old is not None and (warning or not chunks):
-        raise ValueError(warning or "The replacement contains no usable content.")
+    if old is not None:
+        replacement_warning = extraction_warning(processed)
+        if replacement_warning or not chunks:
+            raise ValueError(replacement_warning or "The replacement contains no usable content.")
     memory = MemoryRepository(repo)
     storage_name = f"{uuid4().hex}{extension}"
     path = repo.uploads / storage_name
@@ -171,7 +187,6 @@ def store_document(repo: ChatRepository, filename: str, content: bytes, document
         raise
     if old is not None:
         repo.remove_upload(repo.uploads / old["storage_name"])
-    stored["review_reason"] = stored["review_reason"] or warning
     return stored
 
 
@@ -237,7 +252,7 @@ def reply_in_conversation(repo: ChatRepository, ollama: ollama_service.OllamaSer
         processed = repo.get_processed_document(processing_key)
         if processed is None:
             raise RepositoryError("Tài liệu đã thay đổi. Hãy gửi lại câu hỏi.", 409)
-        warning = extraction_warning(processed) or MemoryRepository(repo).document_review(processing_key)
+        warning = blocking_extraction_warning(processed) or MemoryRepository(repo).document_review(processing_key)
         cached = repo.get_cached_answer(conversation_id, document_id, cache_key) if not warning and cache_key else None
         if warning:
             reply = DocumentChatResponse(answer=f"Tài liệu cần kiểm tra trước khi hỏi đáp. {warning}")
@@ -259,6 +274,8 @@ def reply_in_conversation(repo: ChatRepository, ollama: ollama_service.OllamaSer
             else:
                 reply = answer_from_document(intent.question, snapshot["filename"], chunks, ollama)
         reply.interpreted_question = intent.question if intent.question != question else None
+        if not warning and answer_selected is None and cached is None and (notice := extraction_warning(processed)):
+            reply.search_notice = "\n".join(filter(None, (reply.search_notice, notice)))
     repo.save_exchange(snapshot, question, reply, cache_key, memory_revision=revision)
     return SavedReply(answer=reply.answer, sources=reply.sources, cached=cached is not None,
                       search_status=reply.search_status, search_notice=reply.search_notice, evidence=reply.evidence,

@@ -51,7 +51,16 @@ def word_body(container, numbering, counters: dict) -> str:
                 rows.append(" | ".join(cells))
             blocks.append("\n".join(rows))
         else:
-            blocks.append(list_prefix(item, numbering, counters) + item.text)
+            style = item.style
+            outline = item._p.xpath("./w:pPr/w:outlineLvl")
+            visited = set()
+            while not outline and style is not None and style.style_id not in visited:
+                visited.add(style.style_id)
+                outline = style.element.xpath("./w:pPr/w:outlineLvl")
+                style = style.base_style
+            level = int(outline[0].get(qn("w:val"), "9")) if outline else 9
+            prefix = "#" * (level + 1) + " " if 0 <= level < 6 else ""
+            blocks.append(prefix + list_prefix(item, numbering, counters) + item.text)
     return "\n\n".join(blocks)
 
 
@@ -91,6 +100,8 @@ def list_prefix(paragraph, numbering, counters: dict) -> str:
     kind = definition.find(qn("w:numFmt"))
     if label is None or kind is None:
         return indent + "• "
+    if kind.get(qn("w:val")) == "none":
+        return ""
     if kind.get(qn("w:val")) == "bullet":
         marker = label.get(qn("w:val"), "")
         return indent + (marker if marker and not any("\ue000" <= c <= "\uf8ff" for c in marker) else "•") + " "

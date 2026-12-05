@@ -11,9 +11,10 @@ from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.repositories.memory_repository import MemoryRepository, memory_lock
 from app.repositories.rule_repository import RuleRepository
 from app.repositories.semantic_cache_repository import sources_live
-from app.services.document_comparison import comparison_for, combine_evidence, numeric_evidence, scoped_candidates
-from app.services.conversation_context import bounded_messages, interpret
+from app.services.document_comparison import comparison_for, combine_evidence, literal_calculation, numeric_evidence, scoped_candidates
+from app.services.conversation_context import bounded_messages, evidence_questions, interpret, shared_scope_terms
 from app.services.document_outline import answer_outline
+from app.services.knowledge_taxonomy import TAXONOMY_VERSION, classify_query
 from app.services.document_service import (
     NO_EVIDENCE,
     EVIDENCE_BATCH_SIZE, MAX_CANDIDATES, MAX_UPLOAD_BYTES, DocumentChunk, answer_from_sources, assess_evidence,
@@ -24,11 +25,11 @@ from app.services.semantic_search import SemanticSearch
 from app.services.source_relevance import relevance_for
 from app.services.rules import STYLES, AppliedRules, chat_command, one_turn
 from app.services.semantic_cache import POLICY, SemanticCache, cacheable, canonical, partition
-from app.services.source_router import plausible_memory, private_request, route_parts
+from app.services.source_router import plausible_memory, private_request, public_reference, route_parts
 from app.services.developer_debug import enabled as debug_enabled, event
 from app.services.scoped_scores import answer_scoped_scores, score_scopes
 from app.services.storage_service import (
-    answer_cache_key, document_memory_item, extraction_warning, prepare_document, store_document,
+    answer_cache_key, blocking_extraction_warning, document_memory_item, extraction_warning, prepare_document, store_document,
 )
 
 MAX_FILES = 4
@@ -51,10 +52,6 @@ READ_COMMAND = re.compile(
     r"(?:cai nay|(?:tai lieu|tep|file)(?: nay| dinh kem| nay dinh kem)?)"
     r"(?: giup (?:toi|minh|em))?(?: duoc khong| nhe)?"
 )
-QUESTION_PHRASE = re.compile(
-    r"\b(bao nhieu|la gi|the nao|o dau|khi nao|tai sao|gom nhung gi|thu may|may gio|may ngay|co may|"
-    r"co .+ khong|how many|how much|what|which|where|when|why)\b"
-)
 YEAR_RANGE = re.compile(r"\b(20\d{2})[\s_.–—/-]{1,8}(20\d{2})\b")
 ASKED_SCHOOL_YEAR = re.compile(r"\b(?:năm học|nam hoc)\s+(20\d{2})[\s_.–—/-]{1,8}(20\d{2})\b", re.I)
 
@@ -67,7 +64,9 @@ def read_attachment(repo: ChatRepository, document_id: int, filename: str | None
                                (document["processing_key"],)).fetchone()
     document["document_id"] = document["id"]
     document["filename"] = filename or document["filename"]
-    document["review_reason"] = MemoryRepository(repo).document_review(document["processing_key"]) or extraction_warning(processed)
+    document["review_reason"] = (MemoryRepository(repo).document_review(document["processing_key"])
+                                 or blocking_extraction_warning(processed))
+    document["extraction_warning"] = extraction_warning(processed)
     document["heading"] = processed["extracted_text"][:1000]
     if full_text:
         document["sections"] = (
@@ -95,7 +94,7 @@ def reprocess_memory(repo: ChatRepository, memory_id: int) -> dict:
             raise ValueError("Tệp gốc đã thay đổi trên đĩa. Hãy đính kèm bản mới.")
         # Dùng đuôi của tệp lưu trên máy chủ để đọc, kể cả khi tên trong Memory đã đổi.
         processed = prepare_document(path.name, content)
-        warning = extraction_warning(processed)
+        warning = blocking_extraction_warning(processed)
         if not warning:
             chunks = [DocumentChunk(**chunk) for chunk in json.loads(processed["chunks_json"])]
             item = document_memory_item(original["source"], processed["processing_key"], chunks)
@@ -169,10 +168,14 @@ def match_sources(question: str, attachments: list[dict], saved: list[dict],
         for source in semantic_order:
             by_excerpt.setdefault((source.filename, source.excerpt, source.page, source.page_end), source)
         candidates = list(by_excerpt.values())
+        shortlist = candidates[:MAX_CANDIDATES]
         attachment_chunks = [chunk for file in chunks_by_file for chunk in file]
+        attachment_ids = {item["document_id"] for item in attachments}
+        # Salvage an explicitly attached source only if fusion left it outside the shortlist.
+        existing = candidates if any(source.document_id in attachment_ids for source in shortlist) else shortlist
         direct = [source_by_chunk[chunk] for chunk in find_relevant_chunks(question, attachment_chunks, limit=MAX_CANDIDATES)
-                  if source_by_chunk[chunk] not in candidates]
-        return [*candidates[:MAX_CANDIDATES], *direct][:EVIDENCE_BATCH_SIZE]
+                  if source_by_chunk[chunk] not in existing]
+        return [*shortlist, *direct][:EVIDENCE_BATCH_SIZE]
     else:
         ranked = [source_by_chunk[chunk] for chunk in find_relevant_chunks(question, list(source_by_chunk), limit=None)]
     # Dành chỗ cho đoạn tốt nhất của từng nguồn trước khi bổ sung đoạn cùng tài liệu.
@@ -260,24 +263,9 @@ def document_answer(question: str, attachment: dict, ollama: OllamaService,
         with semantic.memory.chat.connect() as db:
             semantic.memory.check_attachments(db, [current])
     apply_search_status(reply, statuses)
+    if notice := current["extraction_warning"]:
+        reply.search_notice = "\n".join(filter(None, (reply.search_notice, notice)))
     return reply
-
-
-def evidence_questions(question: str) -> list[str]:
-    # Giữ câu so sánh trong một lượt. Các câu hỏi độc lập được xác minh và báo thiếu riêng.
-    if is_summary_request(question):
-        return [question]
-    parts = []
-    for text in re.split(r"(?<=\?)\s*|[;\n]+", question):
-        start = 0
-        for match in re.finditer(r"\s+(?:v[àa]|c[òo]n|and)\s+|,\s+", text, re.IGNORECASE):
-            left, right = text[start:match.start()], text[match.end():]
-            if all(QUESTION_PHRASE.search(" ".join(normalized_words(side))) for side in (left, right)):
-                parts.append(left.strip())
-                start = match.end()
-        if text[start:].strip():
-            parts.append(text[start:].strip())
-    return parts or [question]
 
 
 def answer_requirements(repo: ChatRepository, question: str, attachments: list[dict], ollama: OllamaService,
@@ -300,6 +288,7 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
             answers.append(DocumentChatResponse(answer=general(part), answer_origin="qwen"))
             continue
         matches = recall(part)
+        event("requirement_retrieval", requirement=part, candidates=len(matches))
         if route == "general" and not plausible_memory(part, matches, search_terms):
             event("answer_route", decision="general_after_memory_plausibility_check")
             answers.append(DocumentChatResponse(answer=general(part), answer_origin="qwen"))
@@ -307,6 +296,23 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
         hybrid = bool(statuses) and statuses[-1]["mode"] != "keyword"
         version = statuses[-1]["model_version"] if hybrid else None
         answer = grounded_answer(part, attachments, matches, ollama, recall, hybrid=hybrid, repo=repo)
+        if route == "general" and public_reference(part) and not answer.sources:
+            event("answer_route", decision="public_reference_after_unverified_memory")
+            answers.append(DocumentChatResponse(answer=general(part), answer_origin="qwen"))
+            continue
+        anchors = shared_scope_terms(part) if len(parts) > 1 else None
+        if anchors and answer.evidence and answer.evidence.status == "sufficient" and all(
+            source.quote for source in answer.sources
+        ):
+            attribute, owner = anchors
+            if not any(
+                len(attribute & set(normalized_words(source.quote))) >= (len(attribute) + 1) // 2
+                and owner <= set(normalized_words(f"{source.context} {source.filename} {source.excerpt}"))
+                for source in answer.sources
+            ):
+                event("evidence_rejected", reason="requirement_scope_or_attribute_missing", requirement=part)
+                answer = assess_evidence(DocumentChatResponse(answer=NO_EVIDENCE), part, "missing",
+                                         "Câu trích chưa xác minh được đúng thuộc tính và phạm vi của vế này.")
         if answer.evidence and answer.evidence.status == "sufficient":
             answer.evidence.relevance = relevance_for(part, answer.sources, matches, version)
         if debug_enabled() and answer.evidence:
@@ -323,6 +329,8 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
             answer="\n\n".join(f"{part}\n" + (f"[{labels[answer.answer_origin]}]\n" if mixed else "") + answer.answer
                               for part, answer in zip(parts, answers)),
             sources=[source for answer in grounded for source in answer.sources],
+            clarification="\n".join(f"{part} — {answer.clarification}" for part, answer in zip(parts, answers)
+                                    if answer.clarification) or None,
             answer_origin="mixed" if mixed else "qwen" if not grounded else
                           "memory" if all(answer.answer_origin=="memory" for answer in grounded) else "insufficient",
         )
@@ -400,8 +408,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             message = "Bạn muốn hỏi nội dung gì trong lượt này?"
             reply = DocumentChatResponse(answer=message, clarification=message, answer_origin="insufficient")
         else:
-            intent = interpret(repo, ollama, conversation_id, original, revision,
-                               split_count=len(evidence_questions(original))) if selected_mode != "normal" or private_request(original) else None
+            intent = interpret(repo, ollama, conversation_id, original, revision) if (
+                selected_mode != "normal" or private_request(original)
+            ) else None
             if intent is not None:
                 event("context_result", question=intent.question, parts=intent.requirements,
                       clarification=intent.clarification)
@@ -435,6 +444,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     raise
                 continue
         routes = route_parts(ollama, parts, selected_mode, restricted)
+        if debug_enabled():
+            event("query_classification", taxonomy_version=TAXONOMY_VERSION,
+                  requirements=[{"text": part, "domains": classify_query(part)} for part in parts])
         event("routing", effective_question=effective, parts=parts, routes=routes, require_sources=restricted)
         search = semantic.status() if semantic and (selected_mode!="normal" or "memory" in routes) else None
         generator, embedding_model = cache.models() if cache and search and not warnings and cacheable(effective) else (None,None)
@@ -488,6 +500,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 return memory.recall(terms,keys)[1]
 
             def general(part: str) -> str:
+                if calculated := literal_calculation(part):
+                    event("calculation", method="literal_decimal", result=calculated, route="general")
+                    return calculated
                 history = bounded_messages(repo,conversation_id) if len(parts)==1 else []
                 if style:
                     return ollama.generate_reply(part,history,style=style)
@@ -501,7 +516,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 reply.answer = "\n".join(line if line.startswith(("- ", "• ")) else f"• {line}"
                                           for line in reply.answer.splitlines() if line.strip())
             if warnings:
-                reply.answer += "\n\nTài liệu cần kiểm tra trước khi hỏi đáp.\n" + "\n".join(warnings)
+                reply.answer += "\n\nCảnh báo xử lý tài liệu.\n" + "\n".join(warnings)
             if can_exact and reply.answer_origin=="memory" and reply.search_status=="hybrid":
                 write_exact = exact_key
         if rules.topics(ollama, "\n".join([reply.answer, *(s.excerpt for s in reply.sources)]), "block_topic"):
@@ -583,7 +598,8 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
             attachments.append(attachment)
 
     learned = []
-    warnings = [f"{item['filename']} — {item['review_reason']}" for item in attachments if item["review_reason"]]
+    warnings = [f"{item['filename']} — {warning}" for item in attachments
+                if (warning := item["review_reason"] or item["extraction_warning"])]
     if wants_learn:
         learned = [document_memory_item(item["filename"], item["processing_key"], item["chunks"],
                                         item["review_reason"]) for item in attachments]
@@ -601,7 +617,7 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     elif wants_read:
         # Luồng đọc lấy văn bản đã trích xuất, không dùng đoạn tìm kiếm hay gọi Qwen.
         documents = [DocumentRead(filename=item["filename"], sections=item["sections"],
-                                  review_reason=item["review_reason"]) for item in attachments]
+                                  review_reason=item["review_reason"] or item["extraction_warning"]) for item in attachments]
         reply = DocumentChatResponse(answer="")
     elif grounded:
         reply, cached = save_grounded_turn(memory, ollama, conversation_id, question, mode,

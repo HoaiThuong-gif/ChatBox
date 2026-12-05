@@ -14,6 +14,7 @@ SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+(?=[^\W\d_]|[-+*•–—])")
 NUMERIC_CONTINUATION = re.compile(r"^(?:[-–—•]\s+)?\d+(?:[.,/]\d+)+(?=\s|[;,:).]|$)")
 INCOMPLETE = re.compile(r"(?:\b(?:từ|đến|là|gồm|theo|và|hoặc)\s*[:;]?|:)\s*$", re.IGNORECASE)
 MARKDOWN_RULE = re.compile(r"^\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -83,13 +84,16 @@ def split_table(lines: list[tuple[str, int | None]]):
     yield group
 
 
-def split_document(pages: list[str], reports: list[dict] | None = None) -> list[DocumentChunk]:
+def split_document(pages: list[str], reports: list[dict] | None = None,
+                   *, markdown: bool = False) -> list[DocumentChunk]:
     chunks = []
     headings: list[tuple[int, str]] = []
     pending: list[tuple[str, int | None]] = []
     heading_only: tuple[str, int | None] | None = None
     is_table = False
     list_intro = ""
+    code: list[tuple[str, int | None]] = []
+    fence = ""
 
     def append(text, source_lines):
         positions = [page for _, page in source_lines if page is not None]
@@ -139,7 +143,7 @@ def split_document(pages: list[str], reports: list[dict] | None = None) -> list[
             heading_only = None
             list_intro = ""
             continue
-        lines = text.strip().splitlines()
+        lines = text.splitlines() if markdown else text.strip().splitlines()
         if page is not None:
             if lines and re.fullmatch(rf"(?:Trang\s+{number}|[-–—]\s*{number}\s*[-–—])", lines[-1].strip(), re.I):
                 lines.pop()
@@ -148,9 +152,23 @@ def split_document(pages: list[str], reports: list[dict] | None = None) -> list[
                                          or first[0].isupper() and not INCOMPLETE.search(pending[-1][0]))):
                 flush()
         for raw in lines:
+            if code:
+                code.append((raw, page))
+                marker = FENCE.fullmatch(raw)
+                if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                    append("\n".join(line for line, _ in code), code)
+                    code.clear()
+                continue
+            if markdown and (marker := FENCE.fullmatch(raw)) and (marker[1][0] == "~" or "`" not in marker[2]):
+                flush()
+                heading_only = None
+                list_intro = ""
+                fence = marker[1]
+                code.append((raw, page))
+                continue
             line = raw.strip()
             if not line:
-                if pending and (is_table or not INCOMPLETE.search(pending[-1][0])):
+                if pending and (markdown or is_table or not INCOMPLETE.search(pending[-1][0])):
                     flush()
                 continue
             if pending and not is_table and NUMERIC_CONTINUATION.match(line) and INCOMPLETE.search(pending[-1][0]):
@@ -170,13 +188,15 @@ def split_document(pages: list[str], reports: list[dict] | None = None) -> list[
             bullet = BULLET.match(line)
             if table_row != is_table or (not table_row and bullet):
                 flush()
-                if table_row or (bullet and not SUBITEM.match(line) and BULLET.match(list_intro)):
+                if table_row or (bullet and not SUBITEM.match(line) and BULLET.match(list_intro.lstrip())):
                     list_intro = ""
             if not pending and not table_row and not bullet:
                 list_intro = ""
             is_table = table_row
-            pending.append((line, page))
+            pending.append((raw.rstrip() if markdown and bullet else line, page))
     flush()
+    if code:
+        append("\n".join(line for line, _ in code), code)
     if heading_only:
         append(heading_only[0], [heading_only])
     return chunks

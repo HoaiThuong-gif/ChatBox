@@ -672,6 +672,7 @@ async function updateLibrary(file, document, independent = false) {
             created: `Đã tải “${result.filename}”.`,
             replaced: `Đã cập nhật “${result.filename}” lên bản ${result.revision}.`,
         }[result.operation];
+        if (result.extraction_warning) status.textContent += ` ${result.extraction_warning}`;
         $("#document-library-form").reset();
     } catch (error) {
         status.textContent = error.code === "document_name_conflict"

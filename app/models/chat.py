@@ -173,4 +173,5 @@ class StoredDocument(BaseModel):
     memory_id: int | None = None
     index_status: str | None = None
     review_reason: str | None = None
+    extraction_warning: str | None = None
     operation: Literal["created", "duplicate", "unchanged", "replaced"] | None = None

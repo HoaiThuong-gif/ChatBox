@@ -1,12 +1,14 @@
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 
 from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding
 from app.services.document_service import NO_EVIDENCE, assess_evidence, conflicting_quantities, normalized_words, search_terms
+from app.services.developer_debug import event
 
 OPERATIONS = {
-    "sum": r"\b(?:tinh tong|tong so|tong cong|cong lai)\b",
+    "sum": r"^tong\b|\b(?:tinh tong|tong so|tong cong|cong lai)\b",
     "average": r"\b(?:lay trung binh|tinh trung binh(?: cong)?|trung binh cong)\b",
     "difference": r"\b(?:chenh(?: lech)?|khac(?: nhau)?|cao hon|thap hon|hon|kem)\b",
     "collect": r"\b(?:tong hop|liet ke)\b",
@@ -24,6 +26,25 @@ VALUE = re.compile(
     r"suất|hồ sơ|tín chỉ|bản|mục|kg|km|gb|mb|m²|m2)(?!\w))",
     re.IGNORECASE,
 )
+SMALL_NUMBERS = {word: Decimal(index) for index, word in enumerate(
+    ("không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười"))}
+OPERAND = r"(?:\d{1,15}(?:[.,]\d{1,10})?|" + "|".join(SMALL_NUMBERS) + ")"
+LITERAL_MATH = re.compile(
+    rf"^\s*(?:(?:tính|what is)\s+)?({OPERAND})\s*(cộng|trừ|nhân|\+|[-−]|[×*])\s*({OPERAND})"
+    r"(?:\s+(?:bằng|là)\s+bao nhiêu)?\s*[?=]?\s*$", re.I,
+)
+
+
+def literal_calculation(question: str) -> str | None:
+    """Handle only closed arithmetic without an external operand, unit or condition."""
+    if not (match := LITERAL_MATH.fullmatch(question.casefold())):
+        return None
+    one, operation, two = match.groups()
+    left, right = (SMALL_NUMBERS[token] if token in SMALL_NUMBERS else Decimal(token.replace(",", "."))
+                   for token in (one, two))
+    value = left + right if operation in {"cộng", "+"} else (
+        left - right if operation in {"trừ", "-", "−"} else left * right)
+    return f"{value:f}."
 
 
 @dataclass(frozen=True)
@@ -31,6 +52,7 @@ class Comparison:
     operation: str
     metric: str
     entities: tuple[str, str]
+    literal_names: tuple[str, str] = ("", "")
 
 
 def folded(text: str) -> str:
@@ -47,14 +69,26 @@ def comparison_for(question: str) -> Comparison | None:
         return None
     body = SUFFIX.sub("", PREFIX.sub("", folded(question)))
     metric, connector, entities = body.partition(" cua ")
+    from app.services.conversation_context import named_spans
+    spans = named_spans(question)
+    names = [question[begin:end] for begin, end in spans]
+    if not connector and operation == "difference" and len(spans) == 2:
+        (first_begin, first_end), (second_begin, second_end) = spans
+        if (folded(question[first_end:second_begin]) in {"va", "voi", "so voi"}
+                and re.fullmatch(r"chenh(?: lech)?(?: nhau)?(?: bao nhieu)?", folded(question[second_end:]))):
+            attribute = folded(question[:first_begin])
+            if search_terms(attribute):
+                return Comparison(operation, attribute, (folded(names[0]), folded(names[1])), tuple(names))
     metric = re.sub(r"^so (?:luong )?", "", metric)
     sides = SEPARATOR.split(entities, maxsplit=1)
     if not connector or not search_terms(metric) or len(sides) != 2:
         return None
     left, right = (side.removeprefix("cua ").removeprefix(metric + " cua ") for side in sides)
-    if not search_terms(left) or not search_terms(right) or left == right:
+    literals = tuple(next((name for name in reversed(names)
+                           if f" {side}".endswith(" " + folded(name))), "") for side in (left, right))
+    if left == right or any(not search_terms(side) and not name for side, name in zip((left, right), literals, strict=True)):
         return None
-    return Comparison(operation, metric, (left, right))
+    return Comparison(operation, metric, (left, right), literals)
 
 
 def quantity_answer(operation: str, quantities: list[tuple[Decimal, str]]) -> str | None:
@@ -89,14 +123,42 @@ def source_quantity(excerpt: str) -> tuple[Decimal, str] | None:
 def scoped_candidates(plan: Comparison, side: int, candidates: list[DocumentSource]) -> list[DocumentSource]:
     subject = search_terms(plan.entities[side])
     other = search_terms(plan.entities[1 - side]) - subject
+    other_tail = plan.entities[1 - side].split()[-1]
+    own_name, competing_name = plan.literal_names[side], plan.literal_names[1-side]
+    literal_own = own_name and (not subject or folded(own_name) in plan.entities[side].split()[:-1])
+    literal_other = competing_name and (other_tail not in search_terms(competing_name)
+                                         or other_tail in plan.entities[1-side].split()[:-1])
+
+    def literal(name, text):
+        return bool(re.search(r"(?<!\w)" + re.escape(unicodedata.normalize("NFC", name).casefold()) + r"(?!\w)",
+                              unicodedata.normalize("NFC", text).casefold()))
+
     metric = search_terms(plan.metric)
+    capacity_target = search_terms(plan.metric.removeprefix("dung luong ")) if plan.metric.startswith("dung luong ") else set()
+    duration_target = search_terms(plan.metric.removeprefix("thoi gian ")) if plan.metric.startswith("thoi gian ") else set()
     selected = []
     for source in candidates:
         context = search_terms(f"{source.filename} {source.context}")
         excerpt = search_terms(source.excerpt)
-        if (subject <= excerpt or subject <= context) and not other.intersection(excerpt):
+        explicit_subject = literal(own_name, source.excerpt) if literal_own else subject <= excerpt
+        context_subject = literal(own_name, source.context) if literal_own else subject <= context
+        # An explicit short name may follow the same entity type as the full name in the other operand.
+        competing_subject = (other_tail in excerpt if explicit_subject and len(subject) == 1 and other_tail in other
+                             else bool(other & excerpt))
+        if literal_other:
+            competing_subject = literal(competing_name, source.excerpt)
+        if (explicit_subject or context_subject) and not competing_subject:
             if metric <= excerpt or (plan.operation in {"collect", "compare"} and metric <= context | excerpt):
                 selected.append(source)
+            elif capacity_target and capacity_target <= excerpt:
+                # Đơn vị dung lượng có thể diễn đạt phần "dung lượng" bị lược trong câu nguồn.
+                quantity = source_quantity(source.excerpt)
+                if quantity is not None and quantity[1] in {"gb", "mb"}:
+                    selected.append(source)
+            elif duration_target and duration_target <= excerpt:
+                quantity = source_quantity(source.excerpt)
+                if quantity is not None and quantity[1] in {"phút", "giờ", "ngày", "tuần", "tháng"}:
+                    selected.append(source)
     return selected
 
 
@@ -138,6 +200,9 @@ def combine_evidence(plan: Comparison, results: list[DocumentChatResponse]) -> D
             quantities.append(next(iter(values)))
     if plan.operation in {"sum", "average", "difference", "compare"}:
         calculation = quantity_answer(plan.operation, quantities)
+        event("calculation", method="verified_operands", operation=plan.operation,
+              operands=[{"value": str(value), "unit": unit} for value, unit in quantities],
+              result=calculation)
         if calculation or plan.operation != "compare":
             lines.append(calculation or "Chưa đủ hai giá trị có đơn vị rõ ràng để tính.")
             findings.append(EvidenceFinding(requirement="Phép tính hoặc đối chiếu",

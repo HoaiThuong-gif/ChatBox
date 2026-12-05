@@ -60,7 +60,7 @@ class MemorySnapshots:
         method = None
         if item["pages"] and extension == ".pdf":
             method = "pdf_per_page"
-        elif version == EXTRACTION_VERSION:
+        elif version in {"extraction-6", "extraction-7", EXTRACTION_VERSION}:
             method = {".md": "utf8", ".docx": "python-docx", ".doc": "libreoffice+python-docx"}.get(extension)
         originals = [{**{key: value for key, value in doc.items() if key != "storage_name"},
                       "url": f"/api/attachments/{doc['id']}"} for doc in item["documents"]]
@@ -85,6 +85,8 @@ class MemorySnapshots:
             classification = "needs_review"
         elif labels is None:
             classification = "pending"
+        elif labels.get("taxonomy_version"):
+            classification = labels.get("classification_status", "undetermined")
         else:
             classification = "classified" if any(labels.values()) else "undetermined"
         return {

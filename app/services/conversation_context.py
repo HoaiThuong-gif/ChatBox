@@ -1,9 +1,11 @@
 import re
+import unicodedata
 
 from app.models.chat import QuestionIntent
 from app.repositories.chat_repository import ChatRepository
-from app.services.document_service import normalized_words
-from app.services.ollama_service import OllamaService
+from app.services.document_comparison import operation_for
+from app.services.document_service import is_summary_request, normalized_words
+from app.services.ollama_service import OllamaError, OllamaService
 from app.services.scoped_scores import score_scopes
 from app.services.developer_debug import event
 
@@ -11,7 +13,7 @@ CONTEXT_CHARS = 2600
 FOLLOW_UP = re.compile(
     r"^(?:the|con|vay|neu toi|neu minh|what about|and if|then|how about)\b|"
     r"\b(?:hai cap do|hai loai do|hai muc do|hai doi tuong do|noi do|"
-    r"loai nay|thiet bi do|tai lieu do|quy trinh do|nguon do|cai do|no co|that one|those two)\b"
+    r"loai nay|thiet bi do|tai lieu do|quy trinh do|nguon do|cai do|no co|cua no|that one|those two)\b"
 )
 SHORT_REFERENCE = re.compile(r"^(?:bao nhieu|o dau|khi nao|la gi|the nao|co duoc khong|how much|where|when)\b")
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -28,8 +30,140 @@ SCOPE_COMPARE = re.compile(r"^(?:hai|cả hai) cấp đó chênh lệch bao nhi�
 PERSONAL_NUMBER = re.compile(r"^nếu (?:tôi|mình|em) (?:được|có|đạt) (\d+(?:[.,]\d+)?)(?:/([\d.,]+))? thì sao\??$", re.I)
 TRAILING_ASK = re.compile(r"\s+(?:là bao nhiêu|chênh lệch bao nhiêu)\??$", re.I)
 SAME_REFERENT = re.compile(r"^(?:thế|còn|vậy)\s+([^?]{2,50}?)\s+(?:đó|ấy|này)\s+thì sao\??$", re.I)
-NAMED_REQUIREMENT = re.compile(r"\s+(?:và|and)\s+(?=(?:mã|địa chỉ|số lượng|thời hạn|thời gian|mức phí)\b)", re.I)
 SHORT_CLARIFICATION = re.compile(r"^(?:diem hoc tap|diem ren luyen|gpa|tren thang|thang diem)\b")
+ATTRIBUTE = re.compile(
+    r"^(?:ma|dia chi|so luong|thoi han dang ky|thoi han|thoi gian|han dang ky|muc phi|hoc phi|"
+    r"chi tieu|dieu kien|quyen loi|chi phi|yeu cau|tieu chi|nguong|code|deadline|cost|requirements?)\b"
+)
+ASK = re.compile(
+    r"\b(?:bao nhieu|la gi|the nao|o dau|khi nao|ngay nao|bao lau|tai sao|co .+ khong|"
+    r"how many|how much|what|which|where|when|why|who)\b|^(?:ai|o dau|co can)\b"
+)
+ASK_TAIL = re.compile(r"\s+là (?:gì|bao nhiêu|ngày nào)\s*\??$", re.I)
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|\([^()\n]*\)')
+SEPARATOR = re.compile(r"\s+(?:và|va|and)\s+|,\s+", re.I)
+CONSTRAINT = re.compile(r"\b(?:neu|chi khi|tru khi|ngoai tru|truong hop|provided that|unless|if|hoac|or)\b")
+HAS_POSSESSIVE = re.compile(r"\s+của\s+(.+)", re.I)
+REPEATED_POSSESSIVE = re.compile(r"^(.+?\s+của\s+.+?)\s+và\s+(của\s+.+)$", re.I)
+IDENTIFIER_OWNER = re.compile(r"^mã\s+(.+)", re.I)
+REFERENCE_SWITCH = re.compile(r"^(?:thế|còn|vậy)\s+(.+?)\s+thì sao\??$", re.I)
+EXPLICIT_YEAR = re.compile(r"\bnăm\s+((?:19|20)\d{2})\b", re.I)
+WORD = re.compile(r"[^\W\d_]+")
+PRESERVED_ATOM = re.compile(
+    r"(?<!\w)(?:[A-Za-z]+[-_]\d[\w-]*|[A-Za-z]+\d[\w-]*|"
+    r"\d+(?:[.,:/-]\d+)*(?:\s*(?:%|(?:GB|MB|kg|km|đồng|điểm|ngày|tháng|năm|giờ|phút|tín chỉ)\b))?)(?!\w)"
+)
+
+
+def folded(text: str) -> str:
+    return " ".join(normalized_words(text))
+
+
+def evidence_questions(question: str) -> list[str]:
+    """Split recognizable requests while retaining original words and their constraints."""
+    masked = QUOTED.sub(lambda match: "X" * len(match[0]), question)
+    boundaries = list(re.finditer(r"(?<=\?)\s*|[;\n]+", masked))
+    parts = []
+    start = 0
+    for boundary in boundaries:
+        if part := question[start:boundary.start()].strip():
+            parts.extend(coordinated_requests(part))
+        start = boundary.end()
+    if part := question[start:].strip():
+        parts.extend(coordinated_requests(part))
+    return parts or [question]
+
+
+def coordinated_requests(question: str) -> list[str]:
+    text = folded(question)
+    if is_summary_request(question) or operation_for(question) or CONSTRAINT.search(text):
+        return [question]
+    tail = ASK_TAIL.search(question)
+    body = question[:tail.start()] if tail else question.rstrip("?")
+    if tail and (repeated := REPEATED_POSSESSIVE.fullmatch(body)) and not QUOTED.search(body):
+        first_owner = HAS_POSSESSIVE.search(repeated[1])
+        if first_owner and not ASK.search(folded(repeated[1])) and not HAS_POSSESSIVE.search(repeated[2]):
+            attribute = repeated[1][:first_owner.start()]
+            return [repeated[1] + tail[0], f"{attribute} {repeated[2]}{tail[0]}"]
+    masked = QUOTED.sub(lambda match: "X" * len(match[0]), body)
+    parts = []
+    start = 0
+    for separator in SEPARATOR.finditer(masked):
+        left, right = body[start:separator.start()], body[separator.end():]
+        left_text, right_text = folded(left), folded(right)
+        explicit = ASK.search(left_text) and ASK.search(right_text)
+        shared = (ATTRIBUTE.match(right_text) and (tail or question.endswith("?") or ASK.search(left_text))
+                  and (ATTRIBUTE.match(left_text) or ASK.search(left_text) or " và " in separator[0].casefold()))
+        if left_text and right_text and (explicit or shared):
+            parts.append(left.strip())
+            start = separator.end()
+    if not parts:
+        return [question]
+    parts.append(body[start:].strip())
+    scopes = [match[1] for part in parts if (match := HAS_POSSESSIVE.search(part)) and not ASK.search(folded(part))]
+    if not scopes:
+        # Identifier requests often name the shared subject directly after the attribute.
+        scopes = [match[1] for part in parts if (match := IDENTIFIER_OWNER.fullmatch(part))
+                  and len(match[1].split()) >= 2 and not ASK.search(folded(part))]
+    scope = scopes[0] if len(scopes) == 1 else None
+    result = []
+    for part in parts:
+        if not ASK.search(folded(part)):
+            if scope and scope.casefold() not in part.casefold() and (
+                ATTRIBUTE.fullmatch(folded(part)) or not ATTRIBUTE.match(folded(part)) and not named_spans(part)
+            ):
+                part = f"{part} của {scope}"
+            part += tail[0] if tail else "?"
+        result.append(part)
+    return result
+
+
+def preserved_atoms(text: str) -> set[str]:
+    return {"".join(match[0].split()) for match in PRESERVED_ATOM.finditer(text)}
+
+
+def shared_scope_terms(question: str) -> tuple[set[str], set[str]] | None:
+    """Return the attribute and owner anchors of a short, explicitly scoped request."""
+    tail = ASK_TAIL.search(question)
+    if tail and (owner := HAS_POSSESSIVE.search(question[:tail.start()])):
+        attribute = question[:owner.start()]
+        if not ASK.search(folded(attribute)) and not operation_for(attribute):
+            return set(normalized_words(attribute)), set(normalized_words(owner[1]))
+    return None
+
+
+def named_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    for word in WORD.finditer(text):
+        if word[0].istitle():
+            if spans and text[spans[-1][1]:word.start()].isspace():
+                spans[-1] = (spans[-1][0], word.end())
+            else:
+                spans.append(word.span())
+    return [(start, end) for start, end in spans if start or " " in text[start:end]]
+
+
+def replace_reference(question: str, previous: str) -> str | None:
+    switch = REFERENCE_SWITCH.fullmatch(question)
+    if not switch or len(evidence_questions(previous)) != 1 or operation_for(previous):
+        return None
+    target = switch[1]
+    if new_year := EXPLICIT_YEAR.fullmatch(target):
+        years = list(EXPLICIT_YEAR.finditer(previous))
+        if len(years) == 1:
+            start, end = years[0].span(1)
+            return previous[:start] + new_year[1] + previous[end:]
+        return None
+    before, after = named_spans(previous), named_spans(target)
+    if not after and target.istitle() and WORD.fullmatch(target):
+        after = [(0, len(target))]
+    if len(before) != 1 or len(after) != 1 or after[0][1] != len(target):
+        return None
+    start, end = before[0]
+    prefix = folded(target[:after[0][0]])
+    if prefix and not folded(previous[:start]).endswith(prefix):
+        return None
+    return previous[:start] + target[after[0][0]:] + previous[end:]
 
 
 def bounded_messages(repo: ChatRepository, conversation_id: int) -> list[dict]:
@@ -49,12 +183,9 @@ def numeric_values(text: str) -> set[str]:
 
 
 def previous_intent(row: dict, revision: int) -> str:
-    intent = row["intent"] or row["content"]
-    scale = row["scale"]
-    if scale and row["memory_revision"] != revision and "/" + scale not in row["content"]:
-        intent = re.sub(r"(?<=\d)/" + re.escape(scale) + r"(?![\d.,])", "", intent)
-        intent = re.sub(r"\s+trên thang\s+" + re.escape(scale) + r"(?![\d.,])", "", intent, flags=re.I)
-    return intent
+    if row["memory_revision"] != revision:
+        return row["content"]
+    return row["intent"] or row["content"]
 
 
 def inherit_scope(question: str, history: list[dict]) -> QuestionIntent | None:
@@ -84,20 +215,28 @@ def inherit_scope(question: str, history: list[dict]) -> QuestionIntent | None:
 
 
 def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int, question: str,
-              revision: int, *, split_count: int = 1) -> QuestionIntent:
-    text = " ".join(normalized_words(question))
+              revision: int) -> QuestionIntent:
+    normalized = unicodedata.normalize("NFC", question)
+    text = folded(normalized)
+    parts = evidence_questions(normalized)
+    if len(parts) > 1:
+        event("context_analysis", normalized_question=normalized, followup=False, multi=True,
+              structural_parts=len(parts))
+        event("context_guard", decision="explicit_requirements", parts=parts)
+        return QuestionIntent(question=question, requirements=parts)
     followup = bool(FOLLOW_UP.search(text) or re.search(r"\b(?:it|they)\b", question, re.I)
-                    or (len(text.split()) <= 5 and (SHORT_REFERENCE.search(text) or SHORT_CLARIFICATION.search(text))))
+                    or (len(text.split()) <= 5 and SHORT_REFERENCE.search(text)))
+    recent = []
+    if followup or SHORT_CLARIFICATION.match(text):
+        recent = list(reversed(repo.recent_context(conversation_id, grounded=True)))
+        followup = followup or bool(recent and recent[0]["clarification"])
     if AMBIGUOUS_SCORE.search(text) and not score_scopes(question) and not followup:
         event("context_guard", decision="ambiguous_score")
         return QuestionIntent(clarification="Bạn muốn hỏi ngưỡng điểm học tập, điểm rèn luyện hay tiêu chí điểm khác?")
-    multi = split_count == 1 and bool(EXTRA_REQUEST.search(text) or SECOND_REQUEST.search(text))
-    event("context_analysis", followup=followup, multi=multi, structural_parts=split_count)
-    if multi and not followup:
-        explicit = NAMED_REQUIREMENT.split(question)
-        if len(explicit) > 1 and all(len(normalized_words(part)) >= 4 for part in explicit):
-            event("context_guard", decision="explicit_named_split", parts=explicit)
-            return QuestionIntent(question=question, requirements=explicit)
+    multi = not operation_for(question) and not CONSTRAINT.search(text) and bool(
+        EXTRA_REQUEST.search(text) or SECOND_REQUEST.search(text)
+    )
+    event("context_analysis", normalized_question=normalized, followup=followup, multi=multi, structural_parts=1)
     if not followup and not multi:
         event("context_guard", decision="use_original_question")
         return QuestionIntent(question=question)
@@ -105,7 +244,6 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     history = []
     budget = CONTEXT_CHARS
     if followup:
-        recent = list(reversed(repo.recent_context(conversation_id, grounded=True)))
         if recent and recent[0]["clarification"] and not SHORT_CLARIFICATION.search(text):
             event("context_guard", decision="prior_clarification_reused")
             return QuestionIntent(clarification=recent[0]["clarification"])
@@ -122,6 +260,9 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
         if scoped := inherit_scope(question, history):
             event("context_guard", decision="inherit_scope")
             return scoped
+        if not recent[0]["clarification"] and (rewritten := replace_reference(question, history[0]["intent"])):
+            event("context_guard", decision="replace_explicit_reference")
+            return QuestionIntent(question=rewritten)
         if referent := SAME_REFERENT.fullmatch(question):
             base = history[0]["intent"]
             phrase = " ".join(normalized_words(referent[1]))
@@ -130,39 +271,46 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
             ):
                 return QuestionIntent(question=base)
 
-    result = ollama.interpret_question(question, history)
+    def fallback(reason: str) -> QuestionIntent:
+        event("context_guard", decision="clarify_reference" if followup else "fallback_original", reason=reason)
+        if followup:
+            return QuestionIntent(clarification=UNKNOWN)
+        return QuestionIntent(question=question)
+
+    try:
+        result = ollama.interpret_question(question, history)
+    except OllamaError:
+        return fallback("qwen_unavailable")
     event("context_qwen_result", history_count=len(history), question=result.question,
           parts=result.requirements, clarification=result.clarification)
     if result.clarification:
-        return QuestionIntent(clarification=result.clarification)
+        if followup and not result.requirements:
+            return QuestionIntent(clarification=result.clarification)
+        return fallback("qwen_clarification")
     allowed = numeric_values(question) | numeric_values(" ".join(
         f"{row['intent']} {row.get('verified_scale', '')}" for row in history))
-    if not result.question or not numeric_values(question) <= numeric_values(result.question) <= allowed:
-        event("context_guard", decision="rewrite_numeric_validation_failed")
-        return QuestionIntent(clarification=UNKNOWN)
+    if (not result.question or not numeric_values(question) <= numeric_values(result.question) <= allowed
+            or not preserved_atoms(question) <= preserved_atoms(result.question)):
+        return fallback("rewrite_numeric_or_identifier_validation_failed")
     if NEGATIVE.search(text) and not NEGATIVE.search(" ".join(normalized_words(result.question))):
-        event("context_guard", decision="rewrite_negation_lost")
-        return QuestionIntent(clarification=UNKNOWN)
+        return fallback("rewrite_negation_lost")
     rewritten = " ".join(normalized_words(result.question))
     if followup and FOLLOW_UP.search(rewritten):
-        event("context_guard", decision="unresolved_followup")
-        return QuestionIntent(clarification=UNKNOWN)
+        return fallback("unresolved_followup")
     if any(" ".join(normalized_words(match[0])) not in rewritten for match in SCOPE_PHRASE.finditer(question)):
-        event("context_guard", decision="rewrite_scope_lost")
-        return QuestionIntent(clarification=UNKNOWN)
+        return fallback("rewrite_scope_lost")
     if any(match[0] not in rewritten for match in EXPLICIT_CONDITION.finditer(text)):
-        event("context_guard", decision="rewrite_condition_lost")
-        return QuestionIntent(clarification=UNKNOWN)
+        return fallback("rewrite_condition_lost")
     if multi:
         requirements = [part.strip() for part in result.requirements if part.strip()]
         combined = " ".join(requirements)
-        combined_words = set(normalized_words(combined))
-        anchor = SECOND_REQUEST.search(text)
-        clause_terms = set(text[anchor.start():].split()[1:]) if anchor else set()
-        if len(set(requirements)) < 2 or numeric_values(combined) != numeric_values(question) or (
-            NEGATIVE.search(text) and not NEGATIVE.search(" ".join(normalized_words(combined)))
-        ) or (clause_terms and len(clause_terms & combined_words) * 2 < len(clause_terms)):
-            event("context_guard", decision="requirements_validation_failed", parts=requirements)
-            return QuestionIntent(clarification="Bạn có thể tách các yêu cầu cần trả lời thành từng câu không?")
+        glue = {"va", "and", "la", "gi", "bao", "nhieu", "cua", "cho", "biet", "kem", "theo",
+                "dong", "thoi", "ngoai", "ra", "cung", "nhu", "also", "as", "well"}
+        original_terms = set(text.split()) - glue
+        proposed_terms = set(folded(combined).split()) - glue
+        if (len(set(requirements)) < 2 or preserved_atoms(combined) != preserved_atoms(question)
+                or proposed_terms != original_terms or NEGATIVE.search(text)):
+            return fallback("requirements_validation_failed")
+        event("context_guard", decision="accepted_requirements", parts=requirements)
         return QuestionIntent(question=question, requirements=requirements)
     return QuestionIntent(question=result.question)
