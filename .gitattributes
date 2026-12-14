@@ -1,0 +1,7 @@
+# Preserve the bytes checked by the frozen evaluator and E2E fixture manifest.
+tests/evaluation/*.py text eol=lf
+tests/evaluation/*.json text eol=lf
+tests/evaluation/datasets/* text eol=lf
+tests/baseline/cases/v2.json text eol=lf
+tests/baseline/fixtures/*.md text eol=lf
+demo/phong-may.md text eol=crlf

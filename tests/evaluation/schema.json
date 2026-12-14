@@ -1,0 +1,393 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChatBox offline evaluation pair",
+  "type": "object",
+  "properties": {
+    "case_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reference_group_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reference_answers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reference"
+      },
+      "minItems": 1
+    },
+    "candidate_answer": {
+      "type": "string"
+    },
+    "required_facts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fact"
+      }
+    },
+    "forbidden_facts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fact"
+      }
+    },
+    "fixture_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fixture"
+      }
+    },
+    "expected_behavior": {
+      "$ref": "#/$defs/behavior"
+    },
+    "expected_semantic_label": {
+      "enum": [
+        "equivalent",
+        "partial",
+        "different",
+        "not_applicable"
+      ]
+    },
+    "expected_correctness_label": {
+      "enum": [
+        "correct",
+        "incorrect",
+        "ambiguous"
+      ]
+    },
+    "variant_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "error_group": {
+      "type": "string",
+      "minLength": 1
+    },
+    "label_rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "split": {
+      "enum": [
+        "calibration",
+        "held_out"
+      ]
+    },
+    "schema_version": {
+      "const": "1.0"
+    },
+    "provenance": {
+      "enum": [
+        "new",
+        "exploratory"
+      ]
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "propertyNames": {
+        "enum": [
+          "entity",
+          "attribute",
+          "value"
+        ]
+      }
+    },
+    "fixture_facts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fact"
+      }
+    },
+    "candidate_payload": {
+      "type": "object",
+      "properties": {
+        "answer_origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/citation"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "requirement_spans": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "requirement_references": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/reference"
+        }
+      }
+    },
+    "legacy": {
+      "type": "object",
+      "properties": {
+        "expected_facts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expected_source": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "filename": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "filename",
+              "evidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expected_refusal": {
+          "type": "boolean"
+        },
+        "expected_origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "forbidden": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "expected_facts",
+        "expected_source",
+        "expected_refusal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "case_id",
+    "reference_group_id",
+    "domain",
+    "question",
+    "reference_answers",
+    "candidate_answer",
+    "required_facts",
+    "forbidden_facts",
+    "fixture_refs",
+    "expected_behavior",
+    "expected_semantic_label",
+    "expected_correctness_label",
+    "variant_type",
+    "error_group",
+    "label_rationale",
+    "split",
+    "schema_version",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "fact": {
+      "type": "object",
+      "properties": {
+        "requirement_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attribute": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operator": {
+          "enum": [
+            "=",
+            ">",
+            ">=",
+            "<",
+            "<="
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "condition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "polarity": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requirement_id",
+        "entity",
+        "attribute",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "fixture": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "citation": {
+      "type": "object",
+      "properties": {
+        "requirement_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requirement_id",
+        "source_id",
+        "revision",
+        "start",
+        "end",
+        "excerpt"
+      ],
+      "additionalProperties": false
+    },
+    "behavior": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "answer",
+            "refuse",
+            "partial",
+            "conflict"
+          ]
+        },
+        "semantic": {
+          "type": "boolean"
+        },
+        "citations": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

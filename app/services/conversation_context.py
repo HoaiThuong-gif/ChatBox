@@ -3,8 +3,10 @@ import unicodedata
 
 from app.models.chat import QuestionIntent
 from app.repositories.chat_repository import ChatRepository
-from app.services.document_comparison import operation_for
+from app.services.document_comparison import fee_requirements, operation_for
 from app.services.document_service import is_summary_request, normalized_words
+from app.services.evidence_facts import IDENTIFIER, attributes_for, identifier_keys, without_identifiers
+from app.services.evidence_units import UNIT_PATTERN
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.scoped_scores import score_scopes
 from app.services.developer_debug import event
@@ -71,13 +73,82 @@ def evidence_questions(question: str) -> list[str]:
         start = boundary.end()
     if part := question[start:].strip():
         parts.extend(coordinated_requests(part))
+    for index in range(1, len(parts)):
+        original = parts[index]
+        parts[index] = inherit_processing_scope(parts[index - 1], original)
+        if original != parts[index]:
+            event("requirement_context", original_requirement=original, effective_requirement=parts[index])
     return parts or [question]
 
 
-def coordinated_requests(question: str) -> list[str]:
-    text = folded(question)
-    if is_summary_request(question) or operation_for(question) or CONSTRAINT.search(text):
+def inherit_processing_scope(previous: str, current: str) -> str:
+    """Carry an explicit filing location to a bare processing-time question."""
+    if not re.fullmatch(r"(?:(?:ho so (?:do|nay)|viec nay) )?xu ly (?:mat )?bao nhieu ngay(?: lam viec)?",
+                        folded(current)):
+        return current
+    if not re.search(r"\bnop ho so\b", folded(previous)):
+        return current
+    location = re.search(r"\b(?:tại|tai|ở|o)\s+(.+?)\s*\??$", previous, re.I)
+    if not location or re.search(r"\b(?:va|hoac|neu)\b", folded(location[1])):
+        return current
+    return f"Thời gian xử lý hồ sơ tại {location[1]} là bao nhiêu ngày làm việc?" if (
+        "ngay lam viec" in folded(current)
+    ) else f"Thời gian xử lý hồ sơ tại {location[1]} là bao nhiêu ngày?"
+
+
+def independent_rule_requirements(question: str) -> list[str]:
+    """Resolve a shared owner only for a simple list of attributes."""
+    if (operation_for(question) or is_summary_request(question) or QUOTED.search(question)
+            or CONSTRAINT.search(folded(without_identifiers(question)))):
         return [question]
+    body = question.strip().rstrip(".?")
+    head = re.match(r"(?:(?:hãy|hay)\s+)?(?:cho (?:(?:tôi|toi) )?(?:biết|biet)|nêu|neu)\s+", body, re.I)
+    tail = re.search(r"\s+(?:(?:là|la)\s+)?(?:bao nhiêu|bao nhieu|bao lâu|bao lau|gì|gi)"
+                     rf"(?:\s+(?:{UNIT_PATTERN}))?$", body, re.I)
+    if head or tail:
+        start = head.end() if head else 0
+        end = tail.start() if tail else len(body)
+        request = body[start:end]
+        subject = re.match(r"(.+?)\s+(?:có|co)\s+", request, re.I)
+        prefix = subject[1] if subject and identifier_keys(subject[1]) else None
+        if prefix:
+            request = request[subject.end():]
+        parts = re.split(r"\s+(?:và|va|and)\s+|\s*[,;]\s*(?:(?:và|va|and)\s+)?", request, flags=re.I)
+        scoped = [re.split(r"\s+(?:của|cua)\s+", part.strip(), maxsplit=1, flags=re.I) for part in parts]
+        labels = [part[0] for part in scoped]
+        kinds = [next(iter(found)) if len(found := attributes_for(label)) == 1 else folded(label)
+                 for label in labels]
+        if (2 <= len(parts) <= 6 and
+                all((ATTRIBUTE.match(folded(label)) or len(attributes_for(label)) == 1)
+                    and not ASK.search(folded(label)) and not identifier_keys(label) for label in labels)):
+            # Only the final explicit owner may scope a bare list. Earlier named owners
+            # require every item to carry its own scope.
+            shared_owner = scoped[-1][1] if len(scoped[-1]) == 2 and all(len(part) == 1 for part in scoped[:-1]) else None
+            if (prefix and all(len(part) == 1 for part in scoped)) or shared_owner or all(len(part) == 2 for part in scoped):
+                owners = [part[1] if len(part) == 2 else shared_owner or prefix for part in scoped]
+                suffix = tail[0] if tail else " là bao nhiêu"
+                if len({(kind, folded(owner)) for kind, owner in zip(kinds, owners, strict=True)}) == len(parts):
+                    return [f"{label} của {owner}{suffix}?" for label, owner in zip(labels, owners, strict=True)]
+    return evidence_questions(question)
+
+
+def coordinated_requests(question: str) -> list[str]:
+    if is_summary_request(question) or operation_for(question) or CONSTRAINT.search(folded(without_identifiers(question))):
+        return [question]
+    if request := fee_requirements(question):
+        owner, labels = request
+        return [f"{label} của {owner} là bao nhiêu?" for label in labels]
+    # When the first request explicitly names an asset, carry it into a trailing attribute.
+    subject = IDENTIFIER.search(question)
+    if subject and len(identifier_keys(question)) == 1 and not QUOTED.search(question):
+        for separator in SEPARATOR.finditer(question, subject.end()):
+            left = question[:separator.start()].strip()
+            right = question[separator.end():].strip().rstrip("?")
+            left_attributes, right_attributes = attributes_for(left), attributes_for(right)
+            if ASK.search(folded(left)) and len(left_attributes) == len(right_attributes) == 1 and (
+                left_attributes != right_attributes and not IDENTIFIER.search(right) and not ASK.search(folded(right))
+            ):
+                return [left + "?", f"{right} của {subject[0]} là bao nhiêu?"]
     tail = ASK_TAIL.search(question)
     body = question[:tail.start()] if tail else question.rstrip("?")
     if tail and (repeated := REPEATED_POSSESSIVE.fullmatch(body)) and not QUOTED.search(body):

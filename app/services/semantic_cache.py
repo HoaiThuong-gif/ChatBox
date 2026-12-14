@@ -16,7 +16,7 @@ from app.services.developer_debug import event
 
 logger = logging.getLogger(__name__)
 TEMPORARY = re.compile(r"\b(?:hiện tại|mới nhất|hôm nay|hôm qua|ngày mai|tuần này|năm nay|currently|latest|today|tomorrow|now)\b", re.I)
-POLICY = 1
+POLICY = 3
 PARAPHRASES = (
     (r"\b(?:ở|nằm ở) tầng (?:mấy|bao nhiêu)\b", "ở tầng bao nhiêu"),
     (r"\b(?:mấy|bao nhiêu) (ngày|giờ|phút|tháng|tuần|máy|người|tín chỉ)\b", r"bao nhiêu \1"),

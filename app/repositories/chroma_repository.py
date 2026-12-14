@@ -188,7 +188,8 @@ class ChromaRepository:
             raise VectorStoreError("Vector chưa có trong chỉ mục ChromaDB.")
 
     def nearest(self, model_version: str, vector: list[float], limit: int,
-                hashes: list[str] | None = None, *, partition: str | None = None) -> list[tuple[str, float]]:
+                hashes: list[str] | None = None, *, partition: str | None = None,
+                distances: dict | None = None) -> list[tuple[str, float]]:
         with self.lock:
             try:
                 collection = self._open(model_version)
@@ -203,6 +204,10 @@ class ChromaRepository:
                 result = collection.query(query_embeddings=[vector], n_results=limit, ids=hashes,
                                           where=where,
                                           include=["distances", "metadatas"])
+                if distances is not None:
+                    distances.update((key, (rank, distance)) for rank, (key, distance, meta) in enumerate(
+                        zip(result["ids"][0], result["distances"][0], result["metadatas"][0], strict=True), 1
+                    ) if self._matches(meta, model_version, key))
                 return [(key, 1.0 - distance)
                         for key, distance, meta in zip(result["ids"][0], result["distances"][0],
                                                        result["metadatas"][0], strict=True)

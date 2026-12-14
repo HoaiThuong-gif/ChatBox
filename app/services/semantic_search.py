@@ -10,19 +10,37 @@ from urllib.request import Request, urlopen
 
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.chroma_repository import VectorStoreError
-from app.repositories.memory_repository import MemoryRepository
-from app.repositories.semantic_repository import SemanticRepository, embedding_input, input_hash
-from app.services.document_service import search_terms
+from app.repositories.memory_repository import KEYWORD_LIMIT_PER_MEMORY, MemoryRepository
+from app.repositories.semantic_repository import MIN_SIMILARITY, SemanticRepository, embedding_input, input_hash
+from app.services.document_service import EVIDENCE_BATCH_SIZE, MAX_CANDIDATES, search_terms
 from app.services.document_outline import outline_request
 from app.services.knowledge_taxonomy import TAXONOMY_VERSION, classify_query
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.scoped_scores import scope_for_source, score_scopes, score_value
-from app.services.developer_debug import enabled as debug_enabled, event
+from app.services.developer_debug import enabled as debug_enabled, event, evidence
 
 logger = logging.getLogger(__name__)
 MODEL = "bge-m3"
 OLLAMA_URL = "http://127.0.0.1:11434/api"
 BATCH_SIZE = 16
+SEMANTIC_TOP_K = 24
+LEXICAL_FUSION_LIMIT = 40
+RELATIVE_WINDOW = 0.12
+KEYWORD_WEIGHT = 1.0
+SEMANTIC_WEIGHT = 1.35
+RRF_CONSTANT = 20
+METADATA_STEP = 0.001
+METADATA_MAX_MATCHES = 3
+
+
+def trace_candidates(rows, rank_field: str, **extra):
+    return [
+        {"chunk_id": row["chunk_id"], "memory_id": row["memory_id"], "filename": row["source"],
+         "processing_key": row["processing_key"], "page": row["page"], "page_end": row["page_end"],
+         "context": row["context"], "excerpt": row["text"], rank_field: rank,
+         **{key: row[key] for key in ("bm25", "similarity") if key in row}, **extra}
+        for rank, row in enumerate(rows[:81], 1)
+    ]
 
 
 class EmbeddingError(Exception):
@@ -83,29 +101,58 @@ class OllamaEmbedding:
 
 def fuse(lexical: list[dict], semantic: list[dict], terms: set[str]) -> list[dict]:
     if not semantic:
+        if debug_enabled():
+            evidence("fusion", candidates=[{"chunk_id": row["chunk_id"], "fusion_status": "keyword_only"}
+                                           for row in lexical])
         return lexical
     scores: dict[int, float] = {}
     candidates = {}
     # FTS còn tìm cả tên tệp và tiêu đề; hạ ưu tiên khi văn bản đoạn chỉ khớp một từ rời.
-    lexical_hits = [row for row in lexical[:40] if len(terms & search_terms(row["text"])) >= min(2, len(terms))]
+    lexical_hits = [row for row in lexical[:LEXICAL_FUSION_LIMIT]
+                    if len(terms & search_terms(row["text"])) >= min(2, len(terms))]
     best = semantic[0]["similarity"]
-    nearest = [row for row in semantic if row["similarity"] >= best - 0.12]
-    for weight, rows in ((1.0, lexical_hits), (1.35, nearest)):
+    nearest = [row for row in semantic if row["similarity"] >= best - RELATIVE_WINDOW]
+    observed = {} if debug_enabled() else None
+    for weight, rows, rank_key, contribution_key in (
+        (KEYWORD_WEIGHT, lexical_hits, "lexical_rank", "keyword_contribution"),
+        (SEMANTIC_WEIGHT, nearest, "semantic_rank", "semantic_contribution"),
+    ):
         for position, row in enumerate(rows, 1):
             chunk_id = row["chunk_id"]
             candidates.setdefault(chunk_id, {}).update(row)
-            candidates[chunk_id]["lexical_rank" if weight == 1.0 else "semantic_rank"] = position
-            scores[chunk_id] = scores.get(chunk_id, 0.0) + weight / (20 + position)
+            candidates[chunk_id][rank_key] = position
+            contribution = weight / (RRF_CONSTANT + position)
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + contribution
+            if observed is not None:
+                observed.setdefault(chunk_id, {}).update({rank_key: position, contribution_key: contribution})
     for chunk_id, row in candidates.items():
+        boost = 0.0
         if row.get("metadata_json"):
             labels = json.loads(row["metadata_json"])
             text = " ".join([labels.get("domain") or "", *labels.get("topics", []), *labels.get("keywords", [])])
-            scores[chunk_id] += min(len(terms & search_terms(text)), 3) * 0.001
+            boost = min(len(terms & search_terms(text)), METADATA_MAX_MATCHES) * METADATA_STEP
+            scores[chunk_id] += boost
         row["rrf"] = scores[chunk_id]
+        if observed is not None:
+            observed[chunk_id]["metadata_boost"] = boost
     ranked = [candidates[chunk_id] for chunk_id in sorted(scores, key=lambda key: (-scores[key], key))]
     included = set(candidates)
     # Các luật kiểm chứng số liệu vẫn được đối chiếu với danh sách FTS đầy đủ.
-    return ranked + [row for row in lexical if row["chunk_id"] not in included]
+    tail = [row for row in lexical if row["chunk_id"] not in included]
+    if observed is not None:
+        lexical_ids = {row["chunk_id"] for row in lexical_hits}
+        semantic_ids = {row["chunk_id"] for row in nearest}
+        evidence("fusion_filter", candidates=[
+            {"chunk_id": row["chunk_id"], "reason": "lexical_overlap" if rank <= LEXICAL_FUSION_LIMIT
+             else "lexical_fusion_limit"}
+            for rank, row in enumerate(lexical, 1) if row["chunk_id"] not in lexical_ids
+        ] + [{"chunk_id": row["chunk_id"], "reason": "relative_similarity_window"}
+             for row in semantic if row["chunk_id"] not in semantic_ids])
+        evidence("fusion", candidates=[
+            {"chunk_id": row["chunk_id"], "fusion_status": "scored", "fusion_rank": rank,
+             "rrf": row["rrf"], **observed[row["chunk_id"]]} for rank, row in enumerate(ranked, 1)
+        ] + [{"chunk_id": row["chunk_id"], "fusion_status": "fts_tail"} for row in tail])
+    return ranked + tail
 
 
 def prioritize_evidence(question: str, ranked: list[dict], lexical: list[dict]) -> list[dict]:
@@ -262,6 +309,7 @@ class SemanticSearch:
     def recall(self, question: str, terms: set[str],
                processing_keys: set[str] | None = None, *, query_vectors=None) -> tuple[list[dict], dict]:
         query_domains = classify_query(question)
+        evidence("retrieval", start="retrieval", question=question)
         lexical = self.memory.recall(terms, processing_keys)[1]
         generation, counts = self.snapshot()
         if processing_keys is not None:
@@ -269,6 +317,17 @@ class SemanticSearch:
         status = self.status((generation, counts))
         version = status["model_version"]
         if debug_enabled():
+            evidence("retrieval_config",
+                     config={"keyword_limit_per_memory": KEYWORD_LIMIT_PER_MEMORY,
+                             "lexical_fusion_limit": LEXICAL_FUSION_LIMIT, "semantic_top_k": SEMANTIC_TOP_K,
+                             "minimum_similarity": MIN_SIMILARITY, "relative_window": RELATIVE_WINDOW,
+                             "keyword_weight": KEYWORD_WEIGHT, "semantic_weight": SEMANTIC_WEIGHT,
+                             "rrf_constant": RRF_CONSTANT, "metadata_step": METADATA_STEP,
+                             "metadata_max_matches": METADATA_MAX_MATCHES, "shortlist_limit": MAX_CANDIDATES,
+                             "evidence_batch_size": EVIDENCE_BATCH_SIZE, "scope": "selected" if processing_keys is not None else "owner",
+                             "processing_keys": sorted(processing_keys) if processing_keys is not None else None,
+                             "domain_narrowing": False, "embedding_model": version, "index_mode": status["mode"]})
+            evidence("keyword", count=len(lexical), candidates=trace_candidates(lexical, "keyword_rank"))
             event("domain_classification", taxonomy_version=TAXONOMY_VERSION, requirement=question,
                   domains=query_domains, scope="selected" if processing_keys is not None else "owner",
                   strategy="existing_hybrid", fallback=False, reason="domain_narrowing_not_enabled")
@@ -277,6 +336,7 @@ class SemanticSearch:
                 for row in lexical[:12]
             ], terms=sorted(terms), index_mode=status["mode"])
         if status["mode"] == "keyword" or version is None:
+            evidence("retrieval_fallback", reason=status["reason"], mode="keyword")
             event("semantic", status="skipped", reason=status["reason"])
             return lexical, status
         try:
@@ -286,18 +346,25 @@ class SemanticSearch:
                 if query_vectors is not None:
                     query_vectors[version, question] = vector
             if self.version != version or self.embedding.version() != version:
+                evidence("retrieval_fallback", reason="model_version_changed", mode="keyword")
                 event("semantic", status="aborted", reason="model_version_changed")
                 return lexical, dict(status, mode="keyword", reason="Phiên bản mô hình vừa thay đổi.")
-            nearest = self.repository.neighbors(version, vector, 24, processing_keys)
+            nearest = self.repository.neighbors(version, vector, SEMANTIC_TOP_K, processing_keys)
         except (EmbeddingError, VectorStoreError, sqlite3.DatabaseError, ValueError, TypeError) as error:
             reason = str(error) if isinstance(error, (EmbeddingError, VectorStoreError)) else "Không đọc được chỉ mục ngữ nghĩa."
             if not isinstance(error, EmbeddingError):
                 self.error = reason
                 self.needs_reconcile.set()
             event("semantic", status="failed", error=type(error).__name__, reason=reason)
+            evidence("retrieval_fallback", reason=reason, mode="keyword")
             return lexical, dict(status, mode="keyword", reason=reason)
+        if debug_enabled():
+            evidence("semantic", count=len(nearest), candidates=trace_candidates(nearest, "semantic_result_rank"))
         ranked = prioritize_evidence(question, fuse(lexical, nearest, terms), lexical)
         if debug_enabled():
+            evidence("reprioritization", count=len(ranked), candidates=[
+                {"chunk_id": row["chunk_id"], "reprioritized_rank": rank} for rank, row in enumerate(ranked, 1)
+            ])
             matches = []
             for row in ranked[:12]:
                 labels = json.loads(row.get("metadata_json") or "null") or {}

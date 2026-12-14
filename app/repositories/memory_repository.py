@@ -6,9 +6,11 @@ from threading import RLock
 from app.models.chat import DocumentChatResponse, DocumentRead
 from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.repositories.rule_repository import RuleRepository
-from app.services.developer_debug import bounded, message_saved
+from app.services.developer_debug import bounded, enabled as debug_enabled, evidence, message_saved
 
 memory_lock = RLock()
+KEYWORD_LIMIT_PER_MEMORY = 6
+FTS_TERM_LIMIT = 32
 # Tài liệu dùng chung văn bản với thư viện. Ghi chú vẫn có nội dung riêng.
 CHUNK_TEXT = """CASE WHEN i.processing_key IS NULL THEN c.text
     ELSE json_extract(d.chunks_json, '$[' || c.chunk_position || '].text') END"""
@@ -21,7 +23,7 @@ ACTIVE_SOURCE = """(i.kind = 'note' OR EXISTS (
 
 def fts_terms(words, operator: str) -> str:
     # Chỉ nhận token chữ/số đã chuẩn hóa, nên nội dung người dùng không trở thành cú pháp FTS.
-    return f" {operator} ".join(f'"{word}"' for word in sorted(set(words))[:32] if word.isalnum())
+    return f" {operator} ".join(f'"{word}"' for word in sorted(set(words))[:FTS_TERM_LIMIT] if word.isalnum())
 
 
 class MemoryRepository:
@@ -99,26 +101,49 @@ class MemoryRepository:
             if not query:
                 return version, []
             # Giới hạn số đoạn theo từng mục để một tài liệu dài không che mất các nguồn khác.
-            rows = db.execute(
-                f"""WITH matches AS MATERIALIZED (
+            cte = """WITH matches AS MATERIALIZED (
                        SELECT rowid AS chunk_id, rank AS score FROM memory_index WHERE memory_index MATCH ?
                    ), ranked AS (
                        SELECT m.chunk_id, m.score, ROW_NUMBER() OVER (
                            PARTITION BY c.memory_id ORDER BY m.score, m.chunk_id
                        ) AS position
                        FROM matches m JOIN memory_chunks c ON c.id = m.chunk_id
-                   )
+                   )"""
+            params = (query, None if processing_keys is None else 1, json.dumps(sorted(processing_keys or ())))
+            rows = db.execute(
+                f"""{cte}
                    SELECT c.id AS chunk_id, i.processing_key, i.id AS memory_id, i.source, {CHUNK_TEXT} AS text, c.page, c.context,
                           {CHUNK_PAGE_END} AS page_end,
                           substr(d.extracted_text, 1, 1000) AS heading, r.score AS bm25
                    FROM ranked r JOIN memory_chunks c ON c.id = r.chunk_id
                    JOIN memory_items i ON i.id = c.memory_id
                    LEFT JOIN document_texts d ON d.processing_key = i.processing_key
-                   WHERE r.position <= 6 AND i.review_reason IS NULL AND d.review_reason IS NULL AND {ACTIVE_SOURCE}
+                   WHERE r.position <= {KEYWORD_LIMIT_PER_MEMORY} AND i.review_reason IS NULL AND d.review_reason IS NULL AND {ACTIVE_SOURCE}
                    AND (? IS NULL OR i.processing_key IN (SELECT value FROM json_each(?)))
                    ORDER BY r.score, r.chunk_id""",
-                (query, None if processing_keys is None else 1, json.dumps(sorted(processing_keys or ()))),
-            )
+                params,
+            ).fetchall()
+            if debug_enabled():
+                try:
+                    inspected = db.execute(f"""{cte}, diagnostic AS (
+                        SELECT r.chunk_id, i.id AS memory_id, i.source AS filename, i.processing_key, r.score AS bm25,
+                               row_number() OVER (ORDER BY r.score, r.chunk_id) AS fts_match_rank,
+                               CASE
+                                   WHEN r.position > {KEYWORD_LIMIT_PER_MEMORY} THEN 'keyword_candidate_limit'
+                                   WHEN i.review_reason IS NOT NULL OR d.review_reason IS NOT NULL THEN 'source_needs_review'
+                                   WHEN NOT {ACTIVE_SOURCE} THEN 'inactive_source'
+                                   WHEN ? IS NOT NULL AND (i.processing_key IS NULL OR
+                                       i.processing_key NOT IN (SELECT value FROM json_each(?)))
+                                       THEN 'source_scope'
+                               END AS reason
+                        FROM ranked r JOIN memory_chunks c ON c.id = r.chunk_id
+                        JOIN memory_items i ON i.id = c.memory_id
+                        LEFT JOIN document_texts d ON d.processing_key = i.processing_key
+                    ) SELECT * FROM diagnostic ORDER BY fts_match_rank LIMIT 81""", params)
+                    evidence("keyword_match", query=query, term_limit=FTS_TERM_LIMIT,
+                             candidates=[dict(row) for row in inspected])
+                except sqlite3.DatabaseError:
+                    evidence("keyword_match", status="NOT_AVAILABLE")
             return version, [dict(row) for row in rows]
 
     def vector_link(self, memory_id: int, chunk_id: int) -> tuple[str, str]:
@@ -252,7 +277,8 @@ class MemoryRepository:
                   cache_key: str | None = None, learned: list[dict] | None = None,
                   read_documents: list[DocumentRead] | None = None, *, context_mode: str | None = None,
                   rule_revision: int | None = None, search_generation: int | None = None,
-                  operational: bool = False) -> None:
+                  operational: bool = False, output_gate=None,
+                  checked_attachments: list[dict] | None = None) -> DocumentChatResponse:
         with self.chat.connect(write=True) as db:
             self.chat.require_conversation(db, conversation_id)
             self.check_revision(db, expected_revision)
@@ -261,7 +287,7 @@ class MemoryRepository:
                 "SELECT generation FROM semantic_state WHERE id=1"
             ).fetchone()[0] != search_generation:
                 raise RepositoryError("Chỉ mục vừa thay đổi. Hãy gửi lại câu hỏi.", 409)
-            self.check_attachments(db, attachments)
+            self.check_attachments(db, attachments if checked_attachments is None else checked_attachments)
             if learned:
                 warning = reply.answer
                 items = list({item["fingerprint"]: item for item in learned}.values())
@@ -274,6 +300,8 @@ class MemoryRepository:
                     reply.answer = f"{reply.answer} {existing} mục đã có trong Memory.".strip()
                 if warning:
                     reply.answer = f"{reply.answer}\n{warning}".strip()
+                if output_gate:
+                    reply = output_gate(reply)
             user_id = db.execute(
                 "INSERT INTO messages (conversation_id, role, content) VALUES (?, 'user', ?)",
                 (conversation_id, question),
@@ -304,6 +332,7 @@ class MemoryRepository:
                 db.execute("INSERT OR IGNORE INTO grounded_cache VALUES (?, ?, ?)",
                            (conversation_id, cache_key, reply.model_dump_json()))
         message_saved(message_id)
+        return reply
 
     def check_attachments(self, db, attachments: list[dict]) -> None:
         for attachment in attachments:

@@ -6,6 +6,9 @@ from hashlib import sha256
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.chroma_repository import ChromaRepository, VectorStoreError
 from app.repositories.memory_repository import ACTIVE_SOURCE, CHUNK_PAGE_END, CHUNK_TEXT
+from app.services.developer_debug import enabled as debug_enabled, evidence
+
+MIN_SIMILARITY = 0.40
 
 CHUNKS = f"""SELECT c.id AS chunk_id, i.id AS memory_id, i.fingerprint, i.processing_key,
     i.source, c.context, c.page, {CHUNK_PAGE_END} AS page_end, {CHUNK_TEXT} AS text,
@@ -114,8 +117,11 @@ class SemanticRepository:
             total = len(scoped_hashes)
             count = min(limit, total)
             while count:
-                scores = {digest: score for digest, score in self.vectors.nearest(model_version, vector, count, scoped_hashes)
-                          if math.isfinite(score) and score >= 0.40}
+                distances = {} if debug_enabled() else None
+                options = {"distances": distances} if distances is not None else {}
+                scores = {digest: score for digest, score in self.vectors.nearest(
+                    model_version, vector, count, scoped_hashes, **options
+                ) if math.isfinite(score) and score >= MIN_SIMILARITY}
                 with self.chat.connect() as db:
                     # ChromaDB chỉ gửi ID và điểm. Dữ liệu dùng làm nguồn luôn được lấy từ SQLite.
                     rows = db.execute(f"""{CHUNKS.replace('SELECT ', 'SELECT l.input_hash, ', 1)}
@@ -126,8 +132,30 @@ class SemanticRepository:
                         (model_version, json.dumps(list(scores)), scope, scope))
                     ranked = [dict(row, similarity=scores[row["input_hash"]]) for row in rows
                               if input_hash(row) == row["input_hash"]]
+                    if distances:
+                        inspected = db.execute(f"""{CHUNKS.replace('SELECT ', 'SELECT l.input_hash, ', 1)}
+                            JOIN embedding_links l ON l.chunk_id = c.id AND {VALID_LINK}
+                            WHERE {TRUSTED} AND l.model_version = ?
+                            AND l.input_hash IN (SELECT value FROM json_each(?))
+                            AND (? IS NULL OR i.processing_key IN (SELECT value FROM json_each(?)))""",
+                            (model_version, json.dumps(list(distances)), scope, scope))
+                        evidence("vector_query", requested=count, candidates=[
+                            {"chunk_id": row["chunk_id"], "memory_id": row["memory_id"],
+                             "filename": row["source"], "processing_key": row["processing_key"],
+                             "vector_rank": distances[row["input_hash"]][0],
+                             "distance": distances[row["input_hash"]][1],
+                             "similarity": 1.0 - distances[row["input_hash"]][1],
+                             "reason": ("similarity_threshold" if math.isfinite(distances[row["input_hash"]][1])
+                                        else "invalid_vector_distance") if row["input_hash"] not in scores else None}
+                            for row in inspected if row["input_hash"] in distances
+                        ])
                 if len(ranked) >= limit or len(scores) < count or count >= total:
-                    return sorted(ranked, key=lambda row: (row["similarity"], row["chunk_id"]), reverse=True)[:limit]
+                    ordered = sorted(ranked, key=lambda row: (row["similarity"], row["chunk_id"]), reverse=True)
+                    if len(ordered) > limit:
+                        evidence("semantic_limit", candidates=[
+                            {"chunk_id": row["chunk_id"], "reason": "semantic_top_k"} for row in ordered[limit:]
+                        ])
+                    return ordered[:limit]
                 count = min(count * 2, total)
             return []
 

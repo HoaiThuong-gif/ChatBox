@@ -69,6 +69,13 @@ class EvidenceAssessment(BaseModel):
         return cls(status="sufficient" if complete else "insufficient", findings=findings)
 
 
+class VerifiedFactGroup(BaseModel):
+    answer: str
+    first_source: int
+    end_source: int
+    finding: EvidenceFinding
+
+
 class DocumentChatResponse(ChatResponse):
     sources: list[DocumentSource] = Field(default_factory=list)
     search_status: Literal["keyword", "partial", "hybrid"] | None = None
@@ -79,6 +86,7 @@ class DocumentChatResponse(ChatResponse):
     verified_scale: str | None = None
     answer_origin: Literal["memory", "qwen", "mixed", "insufficient", "system"] | None = None
     cache_kind: Literal["exact", "semantic"] | None = None
+    verified_fact_groups: list[VerifiedFactGroup] = Field(default_factory=list, exclude=True)
 
 
 class DocumentLabels(BaseModel):

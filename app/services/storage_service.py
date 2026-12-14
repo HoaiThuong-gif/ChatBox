@@ -208,6 +208,7 @@ def document_memory_item(source: str, processing_key: str, chunks: list[Document
 def answer_cache_key(question: str, processing_key: str, revision: int) -> str:
     # ID hội thoại và ID tài liệu nằm trong khóa chính của bảng cache.
     settings = {
+        "answer_verification": "current-code-conflicts-v1",
         "question": question,
         "content": processing_key,
         "revision": revision,

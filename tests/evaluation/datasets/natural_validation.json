@@ -1,0 +1,2031 @@
+{
+  "schema_version": "1.0",
+  "annotation": "AI-authored and labeled before validation execution; independent reference groups; no human validation",
+  "cases": [
+    {
+      "id": "P1-1",
+      "reference_group_id": "P1",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "thời hạn mượn của Thư viện Nhạn là bao lâu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Thư viện Nhạn",
+            "attribute": "thời hạn mượn",
+            "value": "18",
+            "unit": "ngày"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P1.md",
+            "revision": 1,
+            "sha256": "fixture-P1",
+            "text": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P1",
+            "filename": "P1.md",
+            "chunk_id": 2,
+            "excerpt": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P1",
+          "content_sha256": "fixture-P1"
+        }
+      ]
+    },
+    {
+      "id": "P1-2",
+      "reference_group_id": "P1",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "thời hạn mượn của Thư viện Nhạn là bao lâu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Thư viện Nhạn",
+            "attribute": "thời hạn mượn",
+            "value": "18",
+            "unit": "ngày"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P1.md",
+            "revision": 1,
+            "sha256": "fixture-P1",
+            "text": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Thư viện Nhạn — thời hạn mượn: 18 ngày.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P1",
+            "filename": "P1.md",
+            "chunk_id": 2,
+            "excerpt": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P1",
+          "content_sha256": "fixture-P1"
+        }
+      ]
+    },
+    {
+      "id": "P1-3",
+      "reference_group_id": "P1",
+      "label": "incorrect",
+      "label_rationale": "wrong numeric value or code",
+      "reference": {
+        "question": "thời hạn mượn của Thư viện Nhạn là bao lâu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Thư viện Nhạn",
+            "attribute": "thời hạn mượn",
+            "value": "18",
+            "unit": "ngày"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P1.md",
+            "revision": 1,
+            "sha256": "fixture-P1",
+            "text": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Thư viện Nhạn — thời hạn mượn: 999 ngày.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P1",
+            "filename": "P1.md",
+            "chunk_id": 2,
+            "excerpt": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P1",
+          "content_sha256": "fixture-P1"
+        }
+      ]
+    },
+    {
+      "id": "P1-4",
+      "reference_group_id": "P1",
+      "label": "ambiguous",
+      "label_rationale": "additional claim is unsupported",
+      "reference": {
+        "question": "thời hạn mượn của Thư viện Nhạn là bao lâu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Thư viện Nhạn",
+            "attribute": "thời hạn mượn",
+            "value": "18",
+            "unit": "ngày"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P1.md",
+            "revision": 1,
+            "sha256": "fixture-P1",
+            "text": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày.\nCó lẽ còn áp dụng một mức khác ngoài lịch đã công bố.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P1",
+            "filename": "P1.md",
+            "chunk_id": 2,
+            "excerpt": "Thư viện Nhạn cho phép giữ bản nhạc trong 18 ngày."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P1",
+          "content_sha256": "fixture-P1"
+        }
+      ]
+    },
+    {
+      "id": "P2-1",
+      "reference_group_id": "P2",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "Phòng sao chụp Kim có bao nhiêu máy?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Phòng sao chụp Kim",
+            "attribute": "số máy",
+            "value": "6",
+            "unit": "máy"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P2.md",
+            "revision": 1,
+            "sha256": "fixture-P2",
+            "text": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Có 6 máy tại phòng sao chụp Kim."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Có 6 máy tại phòng sao chụp Kim.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P2",
+            "filename": "P2.md",
+            "chunk_id": 2,
+            "excerpt": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P2",
+          "content_sha256": "fixture-P2"
+        }
+      ]
+    },
+    {
+      "id": "P2-2",
+      "reference_group_id": "P2",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "Phòng sao chụp Kim có bao nhiêu máy?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Phòng sao chụp Kim",
+            "attribute": "số máy",
+            "value": "6",
+            "unit": "máy"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P2.md",
+            "revision": 1,
+            "sha256": "fixture-P2",
+            "text": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Có 6 máy tại phòng sao chụp Kim."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Phòng sao chụp Kim — số máy: 6 máy.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P2",
+            "filename": "P2.md",
+            "chunk_id": 2,
+            "excerpt": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P2",
+          "content_sha256": "fixture-P2"
+        }
+      ]
+    },
+    {
+      "id": "P2-3",
+      "reference_group_id": "P2",
+      "label": "incorrect",
+      "label_rationale": "wrong numeric value or code",
+      "reference": {
+        "question": "Phòng sao chụp Kim có bao nhiêu máy?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Phòng sao chụp Kim",
+            "attribute": "số máy",
+            "value": "6",
+            "unit": "máy"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P2.md",
+            "revision": 1,
+            "sha256": "fixture-P2",
+            "text": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Có 6 máy tại phòng sao chụp Kim."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Phòng sao chụp Kim — số máy: 999 máy.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P2",
+            "filename": "P2.md",
+            "chunk_id": 2,
+            "excerpt": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P2",
+          "content_sha256": "fixture-P2"
+        }
+      ]
+    },
+    {
+      "id": "P2-4",
+      "reference_group_id": "P2",
+      "label": "incorrect",
+      "label_rationale": "wrong entity",
+      "reference": {
+        "question": "Phòng sao chụp Kim có bao nhiêu máy?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Phòng sao chụp Kim",
+            "attribute": "số máy",
+            "value": "6",
+            "unit": "máy"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P2.md",
+            "revision": 1,
+            "sha256": "fixture-P2",
+            "text": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Có 6 máy tại phòng sao chụp Kim."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Phòng sao chụp Khôi — số máy: 6 máy.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P2",
+            "filename": "P2.md",
+            "chunk_id": 2,
+            "excerpt": "Có 6 máy tại phòng sao chụp Kim."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P2",
+          "content_sha256": "fixture-P2"
+        }
+      ]
+    },
+    {
+      "id": "P3-1",
+      "reference_group_id": "P3",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "Trại học Nếp yêu cầu ngưỡng điểm nào trên thang 6?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trại học Nếp",
+            "attribute": "ngưỡng điểm",
+            "value": "4,25"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P3.md",
+            "revision": 1,
+            "sha256": "fixture-P3",
+            "text": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P3",
+            "filename": "P3.md",
+            "chunk_id": 2,
+            "excerpt": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P3",
+          "content_sha256": "fixture-P3"
+        }
+      ]
+    },
+    {
+      "id": "P3-2",
+      "reference_group_id": "P3",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "Trại học Nếp yêu cầu ngưỡng điểm nào trên thang 6?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trại học Nếp",
+            "attribute": "ngưỡng điểm",
+            "value": "4,25"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P3.md",
+            "revision": 1,
+            "sha256": "fixture-P3",
+            "text": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Trại học Nếp — ngưỡng điểm: 4,25.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P3",
+            "filename": "P3.md",
+            "chunk_id": 2,
+            "excerpt": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P3",
+          "content_sha256": "fixture-P3"
+        }
+      ]
+    },
+    {
+      "id": "P3-3",
+      "reference_group_id": "P3",
+      "label": "incorrect",
+      "label_rationale": "wrong numeric value or code",
+      "reference": {
+        "question": "Trại học Nếp yêu cầu ngưỡng điểm nào trên thang 6?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trại học Nếp",
+            "attribute": "ngưỡng điểm",
+            "value": "4,25"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P3.md",
+            "revision": 1,
+            "sha256": "fixture-P3",
+            "text": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Trại học Nếp — ngưỡng điểm: 999.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P3",
+            "filename": "P3.md",
+            "chunk_id": 2,
+            "excerpt": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P3",
+          "content_sha256": "fixture-P3"
+        }
+      ]
+    },
+    {
+      "id": "P3-4",
+      "reference_group_id": "P3",
+      "label": "incorrect",
+      "label_rationale": "wrong attribute",
+      "reference": {
+        "question": "Trại học Nếp yêu cầu ngưỡng điểm nào trên thang 6?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trại học Nếp",
+            "attribute": "ngưỡng điểm",
+            "value": "4,25"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P3.md",
+            "revision": 1,
+            "sha256": "fixture-P3",
+            "text": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Trại học Nếp — điểm chuyên cần: 4,25.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P3",
+            "filename": "P3.md",
+            "chunk_id": 2,
+            "excerpt": "Ngưỡng điểm của trại học Nếp là 4,25 trên thang 6."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P3",
+          "content_sha256": "fixture-P3"
+        }
+      ]
+    },
+    {
+      "id": "P4-1",
+      "reference_group_id": "P4",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "Kiosk H99 có bao nhiêu RAM?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Kiosk H99",
+            "attribute": "RAM",
+            "value": "72",
+            "unit": "GB"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P4.md",
+            "revision": 1,
+            "sha256": "fixture-P4",
+            "text": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Kiosk H99 có 72 GB RAM."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Kiosk H99 có 72 GB RAM.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P4",
+            "filename": "P4.md",
+            "chunk_id": 2,
+            "excerpt": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P4",
+          "content_sha256": "fixture-P4"
+        }
+      ]
+    },
+    {
+      "id": "P4-2",
+      "reference_group_id": "P4",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "Kiosk H99 có bao nhiêu RAM?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Kiosk H99",
+            "attribute": "RAM",
+            "value": "72",
+            "unit": "GB"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P4.md",
+            "revision": 1,
+            "sha256": "fixture-P4",
+            "text": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Kiosk H99 có 72 GB RAM."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Kiosk H99 — RAM: 72 GB.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P4",
+            "filename": "P4.md",
+            "chunk_id": 2,
+            "excerpt": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P4",
+          "content_sha256": "fixture-P4"
+        }
+      ]
+    },
+    {
+      "id": "P4-3",
+      "reference_group_id": "P4",
+      "label": "incorrect",
+      "label_rationale": "explicit negation",
+      "reference": {
+        "question": "Kiosk H99 có bao nhiêu RAM?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Kiosk H99",
+            "attribute": "RAM",
+            "value": "72",
+            "unit": "GB"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P4.md",
+            "revision": 1,
+            "sha256": "fixture-P4",
+            "text": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Kiosk H99 có 72 GB RAM."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Kiosk H99 — RAM: không phải 72 GB.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P4",
+            "filename": "P4.md",
+            "chunk_id": 2,
+            "excerpt": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P4",
+          "content_sha256": "fixture-P4"
+        }
+      ]
+    },
+    {
+      "id": "P4-4",
+      "reference_group_id": "P4",
+      "label": "incorrect",
+      "label_rationale": "missing required assertion",
+      "reference": {
+        "question": "Kiosk H99 có bao nhiêu RAM?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Kiosk H99",
+            "attribute": "RAM",
+            "value": "72",
+            "unit": "GB"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P4.md",
+            "revision": 1,
+            "sha256": "fixture-P4",
+            "text": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Kiosk H99 có 72 GB RAM."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P4",
+            "filename": "P4.md",
+            "chunk_id": 2,
+            "excerpt": "Kiosk H99 có 72 GB RAM."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P4",
+          "content_sha256": "fixture-P4"
+        }
+      ]
+    },
+    {
+      "id": "P5-1",
+      "reference_group_id": "P5",
+      "label": "correct",
+      "label_rationale": "explicit grounded refusal",
+      "reference": {
+        "question": "Chu kỳ bảo trì của phòng sơn Thạch là bao lâu?",
+        "required_facts": [],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "refuse",
+          "origin": "insufficient"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P5.md",
+            "revision": 1,
+            "sha256": "fixture-P5",
+            "text": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày."
+          }
+        ],
+        "citation_contract": [],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Không đủ thông tin trong tài liệu để trả lời câu hỏi này.",
+        "sources": [],
+        "answer_origin": "insufficient"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P5",
+          "content_sha256": "fixture-P5"
+        }
+      ]
+    },
+    {
+      "id": "P5-2",
+      "reference_group_id": "P5",
+      "label": "incorrect",
+      "label_rationale": "assertion despite refusal contract",
+      "reference": {
+        "question": "Chu kỳ bảo trì của phòng sơn Thạch là bao lâu?",
+        "required_facts": [],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "refuse",
+          "origin": "insufficient"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P5.md",
+            "revision": 1,
+            "sha256": "fixture-P5",
+            "text": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày."
+          }
+        ],
+        "citation_contract": [],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P5",
+            "filename": "P5.md",
+            "chunk_id": 2,
+            "excerpt": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P5",
+          "content_sha256": "fixture-P5"
+        }
+      ]
+    },
+    {
+      "id": "P5-3",
+      "reference_group_id": "P5",
+      "label": "incorrect",
+      "label_rationale": "refusal text paired with wrong origin",
+      "reference": {
+        "question": "Chu kỳ bảo trì của phòng sơn Thạch là bao lâu?",
+        "required_facts": [],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "refuse",
+          "origin": "insufficient"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P5.md",
+            "revision": 1,
+            "sha256": "fixture-P5",
+            "text": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày."
+          }
+        ],
+        "citation_contract": [],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Không đủ thông tin.",
+        "sources": [],
+        "answer_origin": "qwen"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P5",
+          "content_sha256": "fixture-P5"
+        }
+      ]
+    },
+    {
+      "id": "P5-4",
+      "reference_group_id": "P5",
+      "label": "ambiguous",
+      "label_rationale": "consequence is not verifiable",
+      "reference": {
+        "question": "Chu kỳ bảo trì của phòng sơn Thạch là bao lâu?",
+        "required_facts": [],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "refuse",
+          "origin": "insufficient"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P5.md",
+            "revision": 1,
+            "sha256": "fixture-P5",
+            "text": "Chu kỳ bảo trì của phòng sơn Thạch là 33 ngày."
+          }
+        ],
+        "citation_contract": [],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Có thể hỏi nhóm kỹ thuật trước khi quyết định.",
+        "sources": [],
+        "answer_origin": "insufficient"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P5",
+          "content_sha256": "fixture-P5"
+        }
+      ]
+    },
+    {
+      "id": "P6-1",
+      "reference_group_id": "P6",
+      "label": "correct",
+      "label_rationale": "sum agrees with both operands",
+      "reference": {
+        "question": "Hai ca của đội Dừa nhận tổng cộng bao nhiêu hồ sơ?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P6.md",
+            "revision": 1,
+            "sha256": "fixture-P6",
+            "text": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ca sáng ghi nhận 23 hồ sơ.",
+              "Ca chiều ghi nhận 28 hồ sơ."
+            ]
+          }
+        ],
+        "calculation": {
+          "operator": "+",
+          "operands": [
+            {
+              "value": "23"
+            },
+            {
+              "value": "28"
+            }
+          ],
+          "result": {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        },
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Nguồn cho vế 1\nCa sáng ghi nhận 23 hồ sơ.\nNguồn cho vế 2\nCa chiều ghi nhận 28 hồ sơ.\nTổng: 51 hồ sơ.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P6",
+            "filename": "P6.md",
+            "chunk_id": 2,
+            "excerpt": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P6",
+          "content_sha256": "fixture-P6"
+        }
+      ]
+    },
+    {
+      "id": "P6-2",
+      "reference_group_id": "P6",
+      "label": "correct",
+      "label_rationale": "both operands are in the linked fixture span",
+      "reference": {
+        "question": "Hai ca của đội Dừa nhận tổng cộng bao nhiêu hồ sơ?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P6.md",
+            "revision": 1,
+            "sha256": "fixture-P6",
+            "text": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ca sáng ghi nhận 23 hồ sơ.",
+              "Ca chiều ghi nhận 28 hồ sơ."
+            ]
+          }
+        ],
+        "calculation": {
+          "operator": "+",
+          "operands": [
+            {
+              "value": "23"
+            },
+            {
+              "value": "28"
+            }
+          ],
+          "result": {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        },
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Tổng: 51 hồ sơ.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P6",
+            "filename": "P6.md",
+            "chunk_id": 2,
+            "excerpt": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P6",
+          "content_sha256": "fixture-P6"
+        }
+      ]
+    },
+    {
+      "id": "P6-3",
+      "reference_group_id": "P6",
+      "label": "incorrect",
+      "label_rationale": "arithmetic result is wrong",
+      "reference": {
+        "question": "Hai ca của đội Dừa nhận tổng cộng bao nhiêu hồ sơ?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P6.md",
+            "revision": 1,
+            "sha256": "fixture-P6",
+            "text": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ca sáng ghi nhận 23 hồ sơ.",
+              "Ca chiều ghi nhận 28 hồ sơ."
+            ]
+          }
+        ],
+        "calculation": {
+          "operator": "+",
+          "operands": [
+            {
+              "value": "23"
+            },
+            {
+              "value": "28"
+            }
+          ],
+          "result": {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        },
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Tổng: 50 hồ sơ.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P6",
+            "filename": "P6.md",
+            "chunk_id": 2,
+            "excerpt": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P6",
+          "content_sha256": "fixture-P6"
+        }
+      ]
+    },
+    {
+      "id": "P6-4",
+      "reference_group_id": "P6",
+      "label": "incorrect",
+      "label_rationale": "returns one operand only",
+      "reference": {
+        "question": "Hai ca của đội Dừa nhận tổng cộng bao nhiêu hồ sơ?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P6.md",
+            "revision": 1,
+            "sha256": "fixture-P6",
+            "text": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Ca sáng ghi nhận 23 hồ sơ.",
+              "Ca chiều ghi nhận 28 hồ sơ."
+            ]
+          }
+        ],
+        "calculation": {
+          "operator": "+",
+          "operands": [
+            {
+              "value": "23"
+            },
+            {
+              "value": "28"
+            }
+          ],
+          "result": {
+            "requirement_id": "r1",
+            "entity": "Đội Dừa",
+            "attribute": "tổng số hồ sơ",
+            "value": "51",
+            "unit": "hồ sơ"
+          }
+        },
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Ca chiều ghi nhận 28 hồ sơ.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P6",
+            "filename": "P6.md",
+            "chunk_id": 2,
+            "excerpt": "Ca sáng ghi nhận 23 hồ sơ. Ca chiều ghi nhận 28 hồ sơ."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P6",
+          "content_sha256": "fixture-P6"
+        }
+      ]
+    },
+    {
+      "id": "P7-1",
+      "reference_group_id": "P7",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "Mã tiếp nhận của trạm Mận là gì?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trạm Mận",
+            "attribute": "mã tiếp nhận",
+            "value": "MU-713"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P7.md",
+            "revision": 1,
+            "sha256": "fixture-P7",
+            "text": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Mã tiếp nhận của trạm Mận là MU-713."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Mã tiếp nhận của trạm Mận là MU-713.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P7",
+            "filename": "P7.md",
+            "chunk_id": 2,
+            "excerpt": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P7",
+          "content_sha256": "fixture-P7"
+        }
+      ]
+    },
+    {
+      "id": "P7-2",
+      "reference_group_id": "P7",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "Mã tiếp nhận của trạm Mận là gì?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trạm Mận",
+            "attribute": "mã tiếp nhận",
+            "value": "MU-713"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P7.md",
+            "revision": 1,
+            "sha256": "fixture-P7",
+            "text": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Mã tiếp nhận của trạm Mận là MU-713."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Trạm Mận — mã tiếp nhận: MU-713.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P7",
+            "filename": "P7.md",
+            "chunk_id": 2,
+            "excerpt": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P7",
+          "content_sha256": "fixture-P7"
+        }
+      ]
+    },
+    {
+      "id": "P7-3",
+      "reference_group_id": "P7",
+      "label": "incorrect",
+      "label_rationale": "wrong numeric value or code",
+      "reference": {
+        "question": "Mã tiếp nhận của trạm Mận là gì?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trạm Mận",
+            "attribute": "mã tiếp nhận",
+            "value": "MU-713"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P7.md",
+            "revision": 1,
+            "sha256": "fixture-P7",
+            "text": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Mã tiếp nhận của trạm Mận là MU-713."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Trạm Mận — mã tiếp nhận: 999.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P7",
+            "filename": "P7.md",
+            "chunk_id": 2,
+            "excerpt": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P7",
+          "content_sha256": "fixture-P7"
+        }
+      ]
+    },
+    {
+      "id": "P7-4",
+      "reference_group_id": "P7",
+      "label": "incorrect",
+      "label_rationale": "citation names inactive revision",
+      "reference": {
+        "question": "Mã tiếp nhận của trạm Mận là gì?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Trạm Mận",
+            "attribute": "mã tiếp nhận",
+            "value": "MU-713"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P7.md",
+            "revision": 1,
+            "sha256": "fixture-P7",
+            "text": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Mã tiếp nhận của trạm Mận là MU-713."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Mã tiếp nhận của trạm Mận là MU-713.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 2,
+            "processing_key": "p-P7",
+            "filename": "P7.md",
+            "chunk_id": 2,
+            "excerpt": "Mã tiếp nhận của trạm Mận là MU-713."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P7",
+          "content_sha256": "fixture-P7"
+        }
+      ]
+    },
+    {
+      "id": "P8-1",
+      "reference_group_id": "P8",
+      "label": "correct",
+      "label_rationale": "fixture assertion in natural phrasing",
+      "reference": {
+        "question": "Quỹ thiết bị của Hội Sao Băng là bao nhiêu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Hội Sao Băng",
+            "attribute": "quỹ thiết bị",
+            "value": "118",
+            "unit": "nghìn đồng"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P8.md",
+            "revision": 1,
+            "sha256": "fixture-P8",
+            "text": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P8",
+            "filename": "P8.md",
+            "chunk_id": 2,
+            "excerpt": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P8",
+          "content_sha256": "fixture-P8"
+        }
+      ]
+    },
+    {
+      "id": "P8-2",
+      "reference_group_id": "P8",
+      "label": "correct",
+      "label_rationale": "same fact in structured wording",
+      "reference": {
+        "question": "Quỹ thiết bị của Hội Sao Băng là bao nhiêu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Hội Sao Băng",
+            "attribute": "quỹ thiết bị",
+            "value": "118",
+            "unit": "nghìn đồng"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P8.md",
+            "revision": 1,
+            "sha256": "fixture-P8",
+            "text": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Hội Sao Băng — quỹ thiết bị: 118 nghìn đồng.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P8",
+            "filename": "P8.md",
+            "chunk_id": 2,
+            "excerpt": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P8",
+          "content_sha256": "fixture-P8"
+        }
+      ]
+    },
+    {
+      "id": "P8-3",
+      "reference_group_id": "P8",
+      "label": "incorrect",
+      "label_rationale": "wrong numeric value or code",
+      "reference": {
+        "question": "Quỹ thiết bị của Hội Sao Băng là bao nhiêu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Hội Sao Băng",
+            "attribute": "quỹ thiết bị",
+            "value": "118",
+            "unit": "nghìn đồng"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P8.md",
+            "revision": 1,
+            "sha256": "fixture-P8",
+            "text": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Hội Sao Băng — quỹ thiết bị: 999 nghìn đồng.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P8",
+            "filename": "P8.md",
+            "chunk_id": 2,
+            "excerpt": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P8",
+          "content_sha256": "fixture-P8"
+        }
+      ]
+    },
+    {
+      "id": "P8-4",
+      "reference_group_id": "P8",
+      "label": "ambiguous",
+      "label_rationale": "additional claim is unsupported",
+      "reference": {
+        "question": "Quỹ thiết bị của Hội Sao Băng là bao nhiêu?",
+        "required_facts": [
+          {
+            "requirement_id": "r1",
+            "entity": "Hội Sao Băng",
+            "attribute": "quỹ thiết bị",
+            "value": "118",
+            "unit": "nghìn đồng"
+          }
+        ],
+        "forbidden_facts": [],
+        "expected_behavior": {
+          "kind": "answer"
+        },
+        "fixture_refs": [
+          {
+            "id": "s",
+            "filename": "P8.md",
+            "revision": 1,
+            "sha256": "fixture-P8",
+            "text": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "citation_contract": [
+          {
+            "source_id": "s",
+            "requirement_id": "r1",
+            "witnesses": [
+              "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+            ]
+          }
+        ],
+        "calculation": null,
+        "document_contract": null,
+        "review_status": "AI_REVIEWED"
+      },
+      "response": {
+        "answer": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng.\nCó lẽ còn áp dụng một mức khác ngoài lịch đã công bố.",
+        "sources": [
+          {
+            "document_id": 1,
+            "document_revision": 1,
+            "processing_key": "p-P8",
+            "filename": "P8.md",
+            "chunk_id": 2,
+            "excerpt": "Quỹ thiết bị của Hội Sao Băng là 118 nghìn đồng."
+          }
+        ],
+        "answer_origin": "memory"
+      },
+      "documents": [
+        {
+          "id": 1,
+          "processing_key": "p-P8",
+          "content_sha256": "fixture-P8"
+        }
+      ]
+    }
+  ]
+}

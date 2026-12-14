@@ -24,10 +24,11 @@ from app.services.ollama_service import OllamaError, OllamaService
 from app.services.storage_service import store_document
 from app.services.semantic_search import EmbeddingError, SemanticSearch
 from app.services.rules import AppliedRules, RuleInput, SYSTEM_RULES, one_turn
+from app.services.rule_enforcement import PARTIAL_NOTICE, RuleEnforcement, allows_rule_filtering
 from app.services.source_router import private_request
 from app.services.semantic_cache import SemanticCache
 from app.services.account_workspaces import AccountWorkspace
-from app.services.developer_debug import observe_turn
+from app.services.developer_debug import evidence, observe_turn
 
 # Đường dẫn tính từ mã nguồn giúp FastAPI tìm View mà không phụ thuộc thư mục làm việc.
 VIEWS_DIR = Path(__file__).resolve().parents[1] / "views"
@@ -145,17 +146,29 @@ def create_chat_reply(chat_request: ChatRequest, repo: Repository, request: Requ
     # FastAPI chạy route đồng bộ trong luồng riêng vì urllib phải chờ Ollama trả lời.
     try:
         policy = AppliedRules(*RuleRepository(repo).snapshot(None))
+        policy.snapshot_trace()
+        guard = RuleEnforcement(policy, ollama)
         question, style = one_turn(chat_request.question)
-        answer = "Câu hỏi thuộc chủ đề bị giới hạn bởi quy tắc đang áp dụng."
-        if not policy.topics(ollama, question, "block_topic"):
+        verdict = guard.denied(chat_request.question, "input", "question")
+        parts = guard.allowed_parts(question) if verdict else []
+        if verdict and not parts:
+            answer = guard.refusal(verdict).answer
+        else:
+            if parts:
+                question = "\n".join(parts)
+            origin = "system"
             if policy.topics(ollama, question, "require_sources") or private_request(question):
                 answer = "Hãy mở hội thoại để tìm nguồn tài liệu cho câu hỏi này."
             elif question:
                 answer = ollama.generate_reply(question, style=style or policy.style)
-                if policy.topics(ollama,answer,"block_topic"):
-                    answer = "Câu trả lời chứa chủ đề bị giới hạn bởi quy tắc đang áp dụng."
+                origin = "qwen"
             else:
                 answer = "Bạn muốn hỏi nội dung gì trong lượt này?"
+            reply = guard.output(DocumentChatResponse(answer=answer, answer_origin=origin))
+            answer = f"{PARTIAL_NOTICE}\n\n{reply.answer}" if parts and reply.answer_origin == "qwen" else reply.answer
+            if policy.rules:
+                evidence("rule_final", revision=policy.revision, origin=reply.answer_origin,
+                         partial=bool(parts and reply.answer_origin == "qwen"))
         with repo.connect() as db:
             RuleRepository.check_revision(db,policy.revision)
     except OllamaError as error:
@@ -178,11 +191,16 @@ def create_document_reply(
         raise HTTPException(status_code=422, detail="Vui lòng nhập câu hỏi.")
 
     policy = AppliedRules(*RuleRepository(repo).snapshot(None))
-    if policy.topics(ollama,question,"block_topic"):
+    policy.snapshot_trace()
+    guard = RuleEnforcement(policy, ollama)
+    verdict = guard.denied(question, "input", "question") or guard.denied_calculation_operand(question)
+    parts = guard.allowed_parts(question) if verdict else []
+    if verdict and not parts:
         with repo.connect() as db:
             RuleRepository.check_revision(db,policy.revision)
-        return DocumentChatResponse(answer="Câu hỏi thuộc chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
-                                    answer_origin="system")
+        return guard.refusal(verdict)
+    if parts:
+        question = "\n".join(parts)
     filename, content = read_upload(document)
 
     try:
@@ -195,10 +213,14 @@ def create_document_reply(
 
     try:
         revision = MemoryRepository(repo).current_revision()
-        answer = document_answer(question, attachment, ollama, semantic)
-        if policy.topics(ollama,"\n".join([answer.answer, *(s.excerpt for s in answer.sources)]),"block_topic"):
-            answer = DocumentChatResponse(answer="Câu trả lời chứa chủ đề bị giới hạn bởi quy tắc đang áp dụng.",
-                                          answer_origin="system")
+        answer = document_answer(question, attachment, ollama, semantic, requirements=parts or None)
+        answer = guard.output(answer, allow_partial=allows_rule_filtering(question) or len(parts) > 1)
+        if parts and answer.sources and answer.answer_origin != "system":
+            answer.answer = f"{PARTIAL_NOTICE}\n\n{answer.answer}"
+            answer.answer_origin = "mixed"
+        if policy.rules:
+            evidence("rule_final", revision=policy.revision, origin=answer.answer_origin,
+                     partial=answer.answer_origin == "mixed" and bool(parts or guard.withheld))
         with repo.connect() as db:
             RuleRepository.check_revision(db,policy.revision)
             memory = MemoryRepository(repo)
@@ -275,7 +297,8 @@ def create_turn(
     try:
         uploads = [read_upload(file) for file in files]
         reply = send_turn(repo, ollama, conversation_id, question or "Đọc tài liệu đính kèm.", mode, uploads,
-                          document_ids, semantic=semantic,cache=cache,local_configuration=local_configuration(request))
+                          document_ids, semantic=semantic,cache=cache,local_configuration=local_configuration(request),
+                          file_only=not question)
         if uploads or document_ids or reply.answer_origin=="system":
             snapshots.wake.set()
         return reply

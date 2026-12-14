@@ -773,6 +773,752 @@ let developerOffset = 0;
 let developerNext = null;
 let developerRequest = 0;
 
+const evidenceStages = {
+    keyword: "Tìm kiếm từ khóa · BM25", keyword_match: "Kết quả FTS gốc", vector_query: "Khoảng cách vector",
+    semantic: "Tìm kiếm ngữ nghĩa · Cosine", semantic_limit: "Giới hạn Top-K",
+    fusion_filter: "Điều kiện ghép hạng", fusion: "Xếp hạng kết hợp · Weighted RRF",
+    reprioritization: "Thứ tự sau ưu tiên", shortlist_decision: "Quyết định lập shortlist",
+    shortlist: "Danh sách bằng chứng · Shortlist", verification: "Kiểm chứng bằng chứng",
+    qwen_proposal: "Đề xuất của Qwen", verification_decision: "Quyết định kiểm chứng",
+    verification_check: "Điều kiện kiểm chứng", conflict_verification: "Kiểm tra mâu thuẫn",
+    verified: "Bằng chứng đã xác minh", aggregation: "Tổng hợp", final_citations: "Trích dẫn cuối cùng",
+    fact_decision: "Đối chiếu đối tượng và thuộc tính", duplicate_fact: "Bằng chứng trùng thông tin",
+};
+
+const evidenceOverviewStages = ["keyword", "semantic", "fusion", "shortlist", "verification", "final_citations"];
+const evidenceReasons = {
+    qwen_not_proposed: "Không được Qwen đề xuất",
+    backend_accepted: "Được backend xác minh",
+    final_citation: "Được sử dụng làm nguồn trả lời",
+    duplicate_fact: "Trùng thông tin với bằng chứng khác",
+    representative_evidence: "Được chọn làm nguồn đại diện",
+    stable_filename_page_chunk_order: "Chọn đại diện theo thứ tự ổn định của tên tệp, trang và chunk",
+    verbatim_quote_stable_filename_order: "Câu trích trùng nguyên văn, chọn đại diện theo tên tệp",
+    different_values_same_scope_independent_sources: "Các nguồn độc lập nêu giá trị khác nhau trong cùng phạm vi",
+    no_independent_value_difference: "Không tìm thấy giá trị khác nhau từ các nguồn độc lập trong nhóm này",
+    entity_attribute_match: "Khớp đối tượng và thuộc tính",
+    entity_mismatch: "Không đúng đối tượng được hỏi",
+    different_named_entity: "Các câu trích được chọn không khớp tên đối tượng",
+    attribute_mismatch: "Không đúng thuộc tính được hỏi",
+    period_mismatch: "Không khớp thời kỳ được hỏi",
+    unverified_value_or_condition: "Bộ kiểm tra trực tiếp chưa xác nhận được giá trị hoặc điều kiện",
+    unverified_value_suffix: "Phần diễn giải theo sau số liệu cần kiểm chứng thêm",
+    identifier_filter: "Chunk không khớp mã đối tượng",
+    invalid_structured_output: "Đề xuất của Qwen sai định dạng",
+    candidate_index_out_of_range: "Qwen tham chiếu nguồn ngoài danh sách được gửi",
+    quote_not_in_excerpt: "Câu đề xuất không khớp nguyên văn với chunk",
+    explicit_time_scope: "Câu trích không đáp ứng mốc thời gian được hỏi",
+    duration_scope_mismatch: "Câu trích không xác nhận đúng thời lượng hoặc phạm vi",
+    ambiguous_duration_assertions: "Có nhiều phát biểu thời lượng khác nhau trong phạm vi kiểm tra",
+    no_verified_quotes: "Lần kiểm tra chưa tìm được câu trích phù hợp",
+    quote_term_coverage: "Các câu trích không đủ bao phủ từ khóa yêu cầu",
+    conditional_quote_verification: "Câu trích chưa được xác nhận cho điều kiện đang hỏi",
+    focused_quote_verification: "Câu trích chưa được xác nhận cho thuộc tính cụ thể",
+    aggregation_removed: "Nguồn không còn trong kết quả sau tổng hợp",
+    requirement_scope_or_attribute_missing: "Câu trích không đủ căn cứ cho thuộc tính hoặc phạm vi của vế hỏi",
+    keyword_candidate_limit: "Vượt số kết quả từ khóa cho một mục Memory",
+    source_needs_review: "Nguồn cần được kiểm tra trước khi truy xuất",
+    inactive_source: "Nguồn không còn hoạt động",
+    source_scope: "Nguồn nằm ngoài phạm vi tài liệu đang hỏi",
+    revision_mismatch: "Phiên bản tài liệu đã thay đổi",
+    school_year_scope: "Không khớp năm học được hỏi",
+    similarity_threshold: "Điểm cosine dưới ngưỡng",
+    invalid_vector_distance: "Khoảng cách vector không hợp lệ",
+    semantic_top_k: "Vượt số kết quả ngữ nghĩa Top-K",
+    relative_similarity_window: "Nằm ngoài khoảng điểm ngữ nghĩa giữ lại để ghép hạng",
+    lexical_overlap: "Không đủ từ khóa chung để tham gia ghép hạng",
+    lexical_fusion_limit: "Vượt số kết quả từ khóa được xét khi ghép hạng",
+    deduplication: "Chunk trùng với một ứng viên đã giữ",
+    shortlist_limit: "Vượt giới hạn shortlist",
+    keyword_source_group_limit: "Bị lược khi giữ nguồn đại diện theo nhóm",
+    keyword_shortlist_overlap: "Không đủ từ khóa chung để vào shortlist",
+};
+const shortlistExclusions = new Set(["deduplication", "shortlist_limit", "keyword_source_group_limit",
+    "keyword_shortlist_overlap", "school_year_scope"]);
+const directEvidenceAttempts = new Set(["backend_facts", "direct_duration"]);
+const evidenceReason = (code) => evidenceReasons[code] ?? `Mã xử lý: ${code}`;
+function evidenceScore(value) {
+    if (value == null) return "—";
+    if (value !== 0 && Math.abs(value) < 0.001) return value.toExponential(4);
+    return Number(value.toPrecision(6)).toString();
+}
+
+function skippedSemanticSearch(turn, records) {
+    const outcomes = (turn.debug.events ?? []).filter((event) => event.stage === "semantic");
+    return !records.some((record) => record.stage === "semantic") &&
+        outcomes.length > 0 && outcomes.every((event) => event.status === "skipped");
+}
+
+function evidenceFactPanel(records, shortlistIdentity, truncated) {
+    const facts = records.filter((record) => record.stage === "duplicate_fact" ||
+        record.stage === "conflict_verification" && record.confirmed);
+    const panel = element("section", "", "evidence-facts");
+    if (!facts.length) return panel;
+    panel.append(element("h4", "Bằng chứng trùng lặp và mâu thuẫn"));
+    for (const record of facts) {
+        const duplicate = record.stage === "duplicate_fact";
+        const box = element("details", "", duplicate ? "evidence-fact" : "evidence-fact evidence-conflict");
+        box.open = true;
+        box.append(element("summary", duplicate ? "Nhóm thông tin trùng" : "Bằng chứng mâu thuẫn"));
+        const scope = [record.entity && `Đối tượng: ${record.entity}`, record.attribute && `Thuộc tính: ${record.attribute}`,
+            record.value != null && `Giá trị chuẩn: ${record.value}`, record.unit && `Đơn vị chuẩn: ${record.unit}`,
+            record.period?.length && `Thời kỳ: ${record.period.join(", ")}`, record.condition && `Điều kiện: ${record.condition}`]
+            .filter(Boolean);
+        if (scope.length) box.append(element("p", scope.join(" · ")));
+        if (!duplicate && !record.period?.length && !record.condition) {
+            box.append(element("p", "Trace không ghi mốc thời gian hoặc điều kiện riêng cho cặp này."));
+        }
+        if (record.reason) box.append(element("p", evidenceReason(record.reason)));
+        if (!duplicate) box.append(element("p", "Điểm truy xuất đo mức liên quan. Độ chính xác của số liệu cần căn cứ vào nguồn và phạm vi áp dụng."));
+        const pair = record.pair?.map((source) => `${source.filename} · ${source.literal ?? source.value}`);
+        if (pair?.length) box.append(element("p", `Cặp đối chiếu: ${pair.join(" ↔ ")}`));
+        const shortlist = shortlistIdentity(record);
+        for (const candidate of record.candidates ?? []) {
+            const representative = candidate.reason === "representative_evidence";
+            const outside = !duplicate && record.reason === "different_values_same_scope_independent_sources" &&
+                !truncated && candidate.chunk_id != null && shortlist &&
+                !shortlist.has(candidate.chunk_id);
+            const label = [candidate.filename, duplicate && (representative ? "Nguồn đại diện" : "Nguồn hỗ trợ"),
+                outside && "Ngoài shortlist · pool bổ sung", candidate.literal].filter(Boolean).join(" · ");
+            const source = element("div", "", "evidence-fact-source");
+            source.append(element("strong", label), element("blockquote", candidate.quote ?? "Chưa có trích dẫn trong trace"));
+            if (candidate.value != null && record.unit) source.append(element("small",
+                `Giá trị chuẩn: ${candidate.value} ${record.unit}`));
+            box.append(source);
+        }
+        panel.append(box);
+    }
+    return panel;
+}
+
+const ruleVerdicts = {
+    match: "Khớp với quy tắc", different: "Không thuộc chủ đề của quy tắc",
+    unclear: "Chưa xác định được mức độ liên quan", model_error: "Lỗi mô hình khi đánh giá",
+    parse_error: "Không đọc được kết quả đánh giá",
+};
+const ruleReasons = {
+    topic_present: "Có cụm từ trùng với chủ đề",
+    model_match: ruleVerdicts.match, model_different: ruleVerdicts.different, model_unclear: ruleVerdicts.unclear,
+    model_unavailable: ruleVerdicts.model_error, invalid_verdict: ruleVerdicts.parse_error,
+    opaque_filename: "Tên tệp chỉ có ký hiệu và phần mở rộng",
+    citation_not_live: "Không xác minh được citation với nguồn hiện hành",
+    partial_requirements: "Chỉ một phần yêu cầu được phép xử lý",
+    ineligible: "Lượt này không đủ điều kiện tra cache", output_withheld: "Đầu ra có nội dung bị giữ lại",
+    quote_missing: "Không có quote đã xác minh để công bố",
+    quote_outside_excerpt: "Quote không nằm trong excerpt nguồn",
+    unchanged_excerpt: "Excerpt trùng với quote được phép",
+    excerpt_limited_to_quote: "Excerpt công bố được giới hạn vào phần trích dẫn được phép",
+};
+const rulePayloads = {
+    question: "Câu hỏi gốc", resolved_question: "Câu hỏi đã giải tham chiếu",
+    input_part: "Vế được tách từ câu gốc", question_part: "Yêu cầu xử lý",
+    source_requirement: "Yêu cầu nguồn", answer: "Câu trả lời", filtered_answer: "Câu trả lời sau lọc",
+    quote: "Quote", quote_sentence: "Câu trong quote", read_documents: "Nội dung đọc nguyên văn",
+    clarification: "Câu làm rõ", interpreted_question: "Câu hỏi đã diễn giải",
+    evidence_requirement: "Yêu cầu trong kết quả đối chiếu", general_history: "Ngữ cảnh lịch sử",
+    citation_filename: "Tên tệp trong citation", attachment_filename: "Tên tệp đính kèm",
+    indexing_documents: "Tệp đang lập chỉ mục", duplicate_documents: "Tệp trùng",
+    search_notice: "Thông báo truy xuất", verified_scale: "Thang đo đã xác minh",
+};
+const rulePhases = {
+    snapshot: "Nạp quy tắc", input: "Kiểm tra câu hỏi gốc", context: "Kiểm tra ngữ cảnh",
+    requirement: "Kiểm tra từng yêu cầu", cache: "Kiểm tra cache",
+    output: "Kiểm tra đầu ra", revision: "Đối chiếu revision", final: "Kết quả cuối",
+};
+const ruleStatuses = {
+    allowed: "Được phép", blocked: "Bị chặn bởi quy tắc", partial: "Trả lời một phần",
+    unverified: "Chưa xác minh được", failed: "Lỗi trong quá trình kiểm tra",
+    no_rules: "Không có quy tắc áp dụng", insufficient: "Không đủ bằng chứng",
+    sources_required: "Quy tắc yêu cầu nguồn tài liệu", missing: "Thiếu dữ liệu trace",
+    not_run: "Không chạy", not_applicable: "Không áp dụng", no_result: "Không có kết quả",
+    retained: "Giữ lại", narrowed: "Đã thu hẹp", filtered: "Đã lọc", refused: "Từ chối",
+};
+
+function renderRuleTrace(turn) {
+    const panel = element("section", "", "rule-trace");
+    panel.append(element("h3", "Dynamic Rules Trace"));
+    const evidence = turn.debug?.evidence_trace;
+    const records = evidence?.records ?? [];
+    const last = (rows, stage) => rows.findLast((row) => row.stage === stage);
+    const snapshot = last(records, "rules_snapshot");
+    const rows = snapshot ? records.slice(records.lastIndexOf(snapshot)) : records;
+    const decisions = rows.filter((row) => row.stage === "rule_evaluation");
+    const rules = snapshot?.rules ?? [];
+    const activeCount = snapshot?.active_count ?? (snapshot ? rules.length : null);
+    const ruleById = new Map(rules.map((rule) => [rule.id, rule]));
+    const resolution = last(rows, "rule_context") ?? last(rows, "routing");
+    const cache = last(rows, "rule_cache");
+    const cacheWrite = last(rows, "rule_cache_write");
+    const revisions = records.filter((row) => row.stage === "rule_revision");
+    const refusal = last(rows, "rule_outcome");
+    const stoppedBeforeContext = refusal?.phase === "input" && !resolution;
+    const final = last(rows, "rule_final");
+    const outcome = turn.debug?.outcome;
+    const truncated = evidence?.truncated || turn.debug?.events_truncated;
+    const result = turn.status === "failed" ? "failed" : refusal?.status ??
+        (final?.partial ? "partial" : !snapshot || !outcome ? "missing" :
+            outcome.origin === "insufficient" || outcome.clarification ? "insufficient" :
+            activeCount === 0 ? "no_rules" : outcome.origin === "system" && !last(rows, "rule_output") ? "missing" : "allowed");
+    const badge = (status) => element("span", ruleStatuses[status] ?? status, `rule-status rule-status-${status}`);
+    const text = (parent, label, value) => parent.append(element("p", `${label} · ${value ?? "Thiếu dữ liệu trace"}`));
+    const details = (parent, title) => {
+        const node = element("details");
+        node.append(element("summary", title));
+        parent.append(node);
+        return node;
+    };
+    const active = new Set(decisions.filter((row) => row.verdict === "match").map((row) => row.rule_id));
+    for (const row of rows.filter((row) => row.stage === "rule_style")) active.add(row.rule_id);
+    if (refusal?.rule_id != null) active.add(refusal.rule_id);
+    const requirements = new Map();
+    for (const row of rows.filter((row) => row.stage === "rule_requirement")) {
+        if (!requirements.has(row.question) || requirements.get(row.question).status === "allowed") {
+            requirements.set(row.question, row);
+        }
+    }
+    const counts = [...requirements.values()];
+    const output = decisions.filter((row) => row.phase === "output");
+    const citations = rows.filter((row) => row.stage === "rule_citation");
+    const published = last(rows, "final_citations")?.candidates;
+
+    panel.append(badge(result));
+    if (refusal?.reason) text(panel, "Lý do", ruleReasons[refusal.reason] ?? refusal.reason);
+    text(panel, "Câu hỏi gốc", turn.question === "" ? "Lượt chỉ đính kèm tệp" : turn.question);
+    text(panel, "Câu hỏi hiệu lực", resolution?.question ?? resolution?.effective_question ??
+        (stoppedBeforeContext ? "Dừng trước khi giải tham chiếu" : null));
+    text(panel, "Đang bật", activeCount);
+    text(panel, "Quy tắc ghi nhận đã áp dụng", snapshot ? active.size : null);
+    text(panel, "Yêu cầu đã xét", counts.length ? ["allowed", "blocked", "unverified"]
+        .map((key) => `${counts.filter((row) => row.status === key).length} ${ruleStatuses[key].toLowerCase()}`).join(" · ")
+        : snapshot && !truncated ? "Không có kết quả" : null);
+    if (truncated) panel.append(element("p", "Trace bị cắt. Các số đếm chỉ dựa trên bản ghi còn lại.", "evidence-notice"));
+
+    const historical = details(panel, "Snapshot quy tắc tại thời điểm xử lý");
+    if (!rules.length) historical.append(element("p", snapshot ? "Không có quy tắc đang bật trong lượt này." : "Thiếu dữ liệu trace."));
+    for (const rule of rules) {
+        const item = element("div", "", "rule-trace-item");
+        item.append(element("strong", rule.original ?? rule.value));
+        text(item, "Loại", {block_topic: "Cấm chủ đề", require_sources: "Yêu cầu nguồn", style: "Định dạng"}[rule.kind] ?? rule.kind);
+        text(item, "Giá trị", rule.value);
+        text(item, "Phạm vi", rule.conversation_id == null ? "Toàn tài khoản" : "Một hội thoại");
+        text(item, "Trạng thái", "Đang bật khi xử lý");
+        const technical = details(item, "Thông số quy tắc");
+        text(technical, "Rule ID / version / revision", [rule.id, rule.version, snapshot.revision].join(" / "));
+        text(technical, "Priority", rule.priority);
+        if (rule.conversation_id != null) text(technical, "ID hội thoại", rule.conversation_id);
+        historical.append(item);
+    }
+
+    const pipeline = details(panel, "Quá trình thực thi");
+    pipeline.open = true;
+    const stageFor = {
+        rules_snapshot: "snapshot", rule_requirement: "requirement", rule_context: "context",
+        rule_cache: "cache", rule_cache_write: "cache", rule_output: "output", rule_citation: "output",
+        rule_fact_group: "output",
+        rule_read_documents: "output", rule_revision: "revision", rule_outcome: "final", rule_final: "final",
+    };
+    const phases = [];
+    for (const row of rows) {
+        const phase = row.stage === "rule_evaluation" ? row.phase : stageFor[row.stage];
+        if (!phase || phase === "final") continue;
+        if (phases.at(-1)?.phase !== phase) phases.push({phase, entries: []});
+        phases.at(-1).entries.push(row);
+    }
+    if (outcome || refusal || final || turn.status === "failed") phases.push({phase: "final", entries: []});
+    const list = element("ol", "", "rule-trace-pipeline");
+    for (const {phase, entries} of phases) {
+        const count = entries.filter((row) => row.stage === "rule_evaluation").length;
+        const stageStatus = phase === "final" ? ruleStatuses[result] :
+            phase === "context" && entries.every((row) => row.status === "not_run") ? "Không chạy" :
+            entries.every((row) => row.status === "not_applicable") ? "Không áp dụng" :
+            entries.some((row) => row.status === "mismatch") ? "Revision đã thay đổi" :
+            entries.some((row) => ["model_error", "parse_error"].includes(row.verdict)) ? "Đã chạy · Có lỗi kiểm tra" :
+            count ? `Đã chạy · ${count} quyết định` : "Đã ghi nhận";
+        list.append(element("li", `${rulePhases[phase] ?? phase} · ${stageStatus}`));
+    }
+    pipeline.append(list);
+    const skipped = stoppedBeforeContext ? ["context", "cache"] : [];
+    if (skipped.length) text(pipeline, "Không chạy", skipped.map((key) => rulePhases[key]).join(" · "));
+    const missing = Object.keys(rulePhases).filter((key) => !phases.some(({phase}) => phase === key) && !skipped.includes(key));
+    if (missing.length) text(pipeline, truncated ? "Có thể thiếu do trace bị cắt" : "Giai đoạn không có bản ghi",
+        missing.map((key) => rulePhases[key]).join(" · "));
+    if (turn.debug?.error?.http === 409 || revisions.some((row) => row.status === "mismatch")) {
+        pipeline.append(element("p", "Trace ghi nhận xung đột revision hoặc nguồn thay đổi (HTTP 409).", "evidence-notice"));
+    }
+
+    const results = details(panel, "Yêu cầu và quyết định");
+    const findingStatuses = {
+        supported: "Đã xác minh bằng chứng", missing: "Thiếu bằng chứng",
+        partial: "Bằng chứng chỉ hỗ trợ một phần", conflict: "Bằng chứng mâu thuẫn",
+    };
+    for (const [question, row] of requirements) {
+        const item = element("div", "", "rule-trace-item");
+        item.append(element("strong", question), badge(row.status));
+        const requirementDetail = details(item, "Chi tiết yêu cầu");
+        text(requirementDetail, "ID trong giai đoạn", row.requirement_index);
+        const evidenceRequirement = rows.find((entry) => entry.stage === "requirement" && entry.question === question);
+        if (row.status === "allowed" && evidenceRequirement) {
+            text(requirementDetail, "Định tuyến", {memory: "Memory", general: "Kiến thức chung", clarify: "Làm rõ"}[evidenceRequirement.route]);
+            const results = rows.filter((entry) => entry.stage === "requirement_result" &&
+                entry.requirement_id === evidenceRequirement.requirement_id);
+            const statuses = new Set(results.flatMap((entry) => entry.findings ?? []).map((finding) => finding.status));
+            if (statuses.size) text(requirementDetail, "Đối chiếu bằng chứng",
+                [...statuses].map((status) => findingStatuses[status] ?? status).join(" · "));
+        }
+        results.append(item);
+    }
+    const controls = element("div", "", "rule-trace-filters");
+    const table = element("div", "", "rule-decisions");
+    const filters = [
+        ["Quy tắc", "rule_id", (key) => ruleById.get(key)?.original ?? ruleById.get(key)?.value ?? key],
+        ["Yêu cầu", "question", (key) => key],
+        ["Giai đoạn", "phase", (key) => rulePhases[key] ?? key],
+        ["Verdict", "verdict", (key) => ruleVerdicts[key] ?? key],
+    ].map(([label, key, format]) => {
+        const select = element("select");
+        select.setAttribute("aria-label", label);
+        select.append(new Option(`Tất cả · ${label}`, ""));
+        for (const value of new Set(decisions.map((row) => row[key]).filter((value) => value != null))) {
+            select.append(new Option(format(value), String(value)));
+        }
+        controls.append(select);
+        return {key, select};
+    });
+    const filter = () => {
+        table.replaceChildren();
+        const matches = decisions.filter((row) => filters.every(({key, select}) =>
+            !select.value || String(row[key]) === select.value));
+        if (!matches.length) table.append(element("p", "Không có quyết định trong phần trace này."));
+        for (const row of matches) {
+            const item = details(table, `${rulePhases[row.phase] ?? row.phase} · ${rulePayloads[row.payload_type] ?? row.payload_type} · ${ruleVerdicts[row.verdict] ?? row.verdict}`);
+            text(item, "Quy tắc", ruleById.get(row.rule_id)?.original ?? row.topic);
+            if (row.question) text(item, "Yêu cầu", row.question);
+            text(item, "Phương thức", ({exact: "Khớp từ khóa chuẩn hóa", wildcard: "Áp dụng mọi chủ đề",
+                qwen: "Phân loại ngữ nghĩa bằng Qwen", metadata: "Kiểm tra cấu trúc metadata"}[row.method] ?? row.method) + (row.reused ? " · Dùng lại quyết định" : ""));
+            text(item, "Lý do", `${row.method === "wildcard" ? "Quy tắc áp dụng cho mọi chủ đề" :
+                ruleReasons[row.reason] ?? row.reason} (${row.reason})`);
+            text(item, "Verdict / method", `${row.verdict} / ${row.method}`);
+            text(item, "Rule ID / version / revision", [row.rule_id, row.rule_version, row.rule_revision].join(" / "));
+        }
+    };
+    if (decisions.length) {
+        results.append(controls);
+        filters.forEach(({select}) => select.addEventListener("change", filter));
+    }
+    results.append(table);
+    filter();
+
+    const outputPanel = details(panel, "Đầu ra, tài liệu và citation");
+    text(outputPanel, "Payload đã đánh giá", [...new Set(output.map((row) => rulePayloads[row.payload_type] ?? row.payload_type))].join(" · ") || null);
+    text(outputPanel, "Quyết định đầu ra cần giữ lại hoặc xác minh thêm",
+        output.length ? output.filter((row) => row.verdict !== "different" && row.kind === "block_topic").length : null);
+    if (outcome?.answer) details(outputPanel, "Câu trả lời đã công bố").append(element("pre", outcome.answer, "document-text"));
+    const read = last(rows, "rule_read_documents");
+    if (read) text(outputPanel, "Đọc nguyên văn", ruleStatuses[read.status] ?? read.status);
+    for (const doc of last(rows, "rule_published_read")?.documents ?? []) {
+        details(outputPanel, doc.filename).append(element("pre", doc.sections.join("\n\n"), "document-text"));
+    }
+    for (const row of citations) {
+        const item = details(outputPanel, `${row.filename ?? "Citation"} · ${ruleStatuses[row.status] ?? row.status}`);
+        text(item, "Lý do lọc", ruleReasons[row.reason] ?? row.reason);
+        text(item, "Chunk ID", row.chunk_id);
+    }
+    if (citations.length) text(outputPanel, "Citation ở cổng lọc",
+        `${citations.filter((row) => row.status === "filtered").length} bị loại · ${citations.filter((row) => row.status === "narrowed").length} thu hẹp`);
+    const factGroups = rows.filter((row) => row.stage === "rule_fact_group");
+    if (factGroups.length) text(outputPanel, "Nhóm fact đã xác minh",
+        `${factGroups.filter((row) => row.status === "retained").length} giữ lại · ${factGroups.filter((row) => row.status === "filtered").length} bị loại`);
+    if (published) text(outputPanel, "Citation cuối cùng", published.length);
+    for (const source of published ?? []) {
+        const item = details(outputPanel, `Citation đã công bố · ${source.filename}`);
+        const excerpt = source.excerpt ?? rows.flatMap((record) => record.candidates ?? [])
+            .findLast((candidate) => source.excerpt_ref != null && candidate.chunk_id === source.excerpt_ref &&
+                candidate.excerpt != null)?.excerpt;
+        text(item, "Quote", source.quote);
+        text(item, "Excerpt", excerpt);
+        text(item, "Chunk ID", source.chunk_id);
+    }
+    outputPanel.append(element("p", "Đối chiếu nguồn truy xuất, quote xác minh và lý do thiếu bằng chứng trong Evidence Selection Trace."));
+
+    const cachePanel = details(panel, "Cache và revision");
+    text(cachePanel, "Tra cache", cache?.hit ? `Hit · ${cache.hit}` : cache?.exact_checked || cache?.semantic_checked ?
+        "Miss" : cache ? "Không chạy" : ["input", "context", "requirement"].includes(refusal?.phase) ?
+            "Không chạy · Dừng trước tra cache" : null);
+    text(cachePanel, "Policy version", cache?.dependencies?.policy);
+    text(cachePanel, "Revision khi xử lý", snapshot?.revision ?? cache?.dependencies?.rule_revision);
+    if (cache?.reason) text(cachePanel, "Lý do bỏ qua cache", ruleReasons[cache.reason] ?? cache.reason);
+    if (cache?.hit) text(cachePanel, "Cổng đầu ra trên cache hit", cacheWrite?.discarded_hit ?
+        "Đáp án bị giữ lại" : last(rows, "rule_output")?.status === "not_applicable" ? "Không áp dụng" :
+            last(rows, "rule_output")?.status === "allowed" ? "Đã kiểm tra" : null);
+    if (cacheWrite) text(cachePanel, "Lưu cache", ruleReasons[cacheWrite.reason] ?? cacheWrite.status);
+    for (const row of revisions) text(cachePanel, row.status === "mismatch" ? "Revision đã đổi" : "Revision khớp",
+        `dự kiến ${row.expected} / thực tế ${row.actual}`);
+    return panel;
+}
+
+function renderEvidenceTrace(container, turn) {
+    const evidence = turn.debug?.evidence_trace;
+    const raw = element("details");
+    raw.append(element("summary", "Raw JSON"), element("pre", JSON.stringify(turn, null, 2), "document-text"));
+    container.append(renderRuleTrace(turn));
+    if (!evidence) {
+        container.append(element("p", "Evidence Selection Trace · NOT_AVAILABLE"), raw);
+        return;
+    }
+
+    const records = evidence.records;
+    const routing = records.find((record) => record.stage === "routing");
+    const retrievals = records.filter((record) => record.stage === "retrieval");
+    const configurations = records.filter((record) => record.stage === "retrieval_config");
+    const citations = records.find((record) => record.stage === "final_citations")?.candidates ?? [];
+    const documents = records.find((record) => record.stage === "documents")?.candidates ?? [];
+    const excerpts = new Map();
+    for (const record of records) {
+        for (const candidate of record.candidates ?? []) {
+            if (candidate.chunk_id != null && candidate.excerpt != null) excerpts.set(candidate.chunk_id, candidate.excerpt);
+        }
+    }
+    const unavailable = "NOT_AVAILABLE";
+    const overview = element("section", "", "evidence-trace-overview");
+    overview.append(element("h3", "Evidence Selection Trace"), element("p", turn.question ?? unavailable),
+        element("p", `Chuẩn hóa: ${routing?.normalized_question ?? unavailable}`),
+        element("p", `Truy vấn hiệu lực: ${routing?.effective_question ?? unavailable}`),
+        element("p", `Yêu cầu: ${routing?.requirements?.join(" · ") ?? unavailable}`),
+        element("p", `Định tuyến: ${routing?.routes?.join(" · ") ?? unavailable} / ${routing?.source_mode ?? unavailable}`),
+        element("p", `Trace: ${evidence.truncated || turn.debug.events_truncated ? "Bị cắt" : "Đầy đủ trong phạm vi ghi nhận"}`));
+    const cache = evidence.cache?.kind;
+    overview.append(element("p", cache
+        ? `Cache hit (${cache}) · Retrieval và verification không chạy lại · Provenance: ${evidence.cache.provenance}`
+        : "Cache: xử lý mới"));
+    const truncated = evidence.truncated || turn.debug.events_truncated;
+    if (truncated) overview.append(element("p", "Một phần dữ liệu đã vượt giới hạn lưu trace.", "evidence-notice"));
+    const filters = element("div", "", "evidence-trace-filters");
+    const list = element("div", "", "evidence-trace-table");
+    const detail = element("div");
+    const stages = element("nav", "", "evidence-trace-stages");
+    stages.setAttribute("aria-label", "Giai đoạn lựa chọn bằng chứng");
+    const facts = element("div");
+    const attemptDetail = element("div");
+    container.append(overview, stages, filters, facts, attemptDetail, list, detail, raw);
+
+    const rows = new Map();
+    const perAttempt = new Map();
+    const identity = (candidate) => candidate.chunk_id ?? JSON.stringify([
+        candidate.document_id, candidate.filename, candidate.page, candidate.context, candidate.excerpt,
+    ]);
+    const ensure = (record, candidate) => {
+        const key = JSON.stringify([record.requirement_id, record.retrieval_id, identity(candidate)]);
+        if (!rows.has(key)) rows.set(key, {data: {}, stages: new Set(), attempts: new Set(),
+            reasons: new Set(), proposals: [], verified: [], decisions: [], record});
+        const row = rows.get(key);
+        for (const [field, value] of Object.entries(candidate)) {
+            if (value != null && field !== "quote" && field !== "reason") row.data[field] = value;
+        }
+        row.stages.add(record.stage);
+        if (record.verification_id) row.attempts.add(String(record.verification_id));
+        if (candidate.reason) {
+            row.reasons.add(candidate.reason);
+            row.decisions.push({code: candidate.reason, stage: record.stage,
+                attempt: record.verification_id, quote: candidate.quote});
+        }
+        return row;
+    };
+    for (const record of records) {
+        if (!evidenceStages[record.stage] || record.stage === "final_citations") continue;
+        if (record.stage === "verification") perAttempt.set(record.verification_id, record.candidates);
+        const sent = perAttempt.get(record.verification_id);
+        const candidates = [...(record.candidates ?? []), ...(record.unproposed ?? [])];
+        if (record.stage === "verification_decision") {
+            const source = sent?.[record.position - 1];
+            if (source) candidates.push({...source, reason: record.reason});
+            else if (record.chunk_id) candidates.push({chunk_id: record.chunk_id, reason: record.reason});
+            else for (const chunk of record.chunks ?? []) candidates.push({chunk_id: chunk, reason: record.reason});
+        }
+        for (const candidate of candidates) {
+            const source = sent?.[candidate.source_index - 1];
+            if (!candidate.chunk_id && !candidate.filename && !source) continue;
+            const row = ensure(record, {...source, ...candidate});
+            if (candidate.quote && record.stage === "qwen_proposal") {
+                row.proposals.push({attempt: record.verification_id, text: candidate.quote});
+            }
+            if (record.stage === "verified") row.verified.push({attempt: record.verification_id, text: candidate.quote});
+        }
+    }
+    for (const candidate of citations) {
+        const matches = [...rows.values()].filter((row) => identity(row.data) === identity(candidate)
+            && (candidate.requirement_id == null || row.record.requirement_id === candidate.requirement_id));
+        if (!matches.length) matches.push(ensure({stage: "final_citations", requirement_id: candidate.requirement_id}, candidate));
+        for (const row of matches) {
+            row.stages.add("final_citations");
+            row.reasons.add("final_citation");
+            row.citation = candidate;
+        }
+    }
+    for (const row of rows.values()) {
+        const doc = documents.find((item) => item.processing_key === row.data.processing_key);
+        row.data.document_id ??= row.citation?.document_id ?? doc?.document_id;
+        row.data.document_revision ??= row.citation?.document_revision ?? doc?.document_revision;
+    }
+
+    function select(label, choices) {
+        const input = element("select");
+        input.setAttribute("aria-label", label);
+        input.append(new Option(label, ""), ...choices.map(([value, text]) => new Option(text, value)));
+        input.addEventListener("change", () => {
+            detail.replaceChildren();
+            renderRows();
+        });
+        filters.append(input);
+        return input;
+    }
+    const file = select("Tất cả tài liệu", [...new Set([...rows.values()].map((r) => r.data.filename).filter(Boolean))]
+        .sort().map((name) => [name, name]));
+    const requirements = records.filter((record) => record.stage === "requirement");
+    const requirement = select("Tất cả yêu cầu", requirements.map((r) => [r.requirement_id, r.question]));
+    const attempt = select("Tất cả lần xử lý", [
+        ...retrievals.map((r) => [`r${r.retrieval_id}`, `Retrieval #${r.retrieval_id}`]),
+        ...records.filter((r) => r.stage === "verification").map((r) =>
+            [`v${r.verification_id}`, `Verification #${r.verification_id} · ${r.attempt}`]),
+    ]);
+    const stage = select("Tất cả giai đoạn", Object.entries(evidenceStages));
+    const status = select("Tất cả trạng thái", [
+        ["shortlist", "Trong shortlist"], ["verified", "Đã xác minh"], ["final_citations", "Được trích dẫn"],
+        ...[...new Set([...rows.values()].flatMap((r) => [...r.reasons]))].sort().map((reason) => [reason, evidenceReason(reason)]),
+    ]);
+    for (const retrieval of configurations) {
+        const config = retrieval.config;
+        const section = element("details");
+        section.append(element("summary", `Cấu hình retrieval #${retrieval.retrieval_id} · ${config.index_mode}`));
+        if (config.rrf_constant != null) section.append(element("p",
+            `RRF = ${config.keyword_weight}/(${config.rrf_constant} + rank keyword) + ${config.semantic_weight}/(${config.rrf_constant} + rank semantic) + metadata boost`));
+        const values = element("dl", "", "evidence-metadata");
+        const configLabels = {keyword_weight: "Trọng số từ khóa", semantic_weight: "Trọng số ngữ nghĩa",
+            rrf_constant: "Hằng số RRF", minimum_similarity: "Ngưỡng cosine", relative_window: "Cửa sổ tương đối",
+            semantic_top_k: "Ngữ nghĩa Top-K", shortlist_limit: "Giới hạn shortlist",
+            metadata_step: "Điểm cộng mỗi metadata khớp", metadata_max_matches: "Số metadata khớp tối đa"};
+        for (const [name, value] of Object.entries(config)) {
+            values.append(element("dt", configLabels[name] ?? name),
+                element("dd", Array.isArray(value) ? value.join(", ") : String(value ?? unavailable)));
+        }
+        section.append(values);
+        overview.append(section);
+    }
+    const stageButtons = new Map();
+    for (const key of evidenceOverviewStages) {
+        const button = element("button", "", "evidence-stage");
+        button.type = "button";
+        button.append(element("strong", evidenceStages[key]), element("span"));
+        button.addEventListener("click", () => {
+            stage.value = stage.value === key ? "" : key;
+            detail.replaceChildren();
+            renderRows();
+        });
+        stageButtons.set(key, button);
+        stages.append(button);
+    }
+
+    function showCandidate(row) {
+        const d = row.data;
+        detail.className = "evidence-candidate-detail";
+        detail.replaceChildren(element("h4", d.filename ?? unavailable),
+            element("p", row.citation ? "Được trích dẫn trong câu trả lời cuối" : "Chưa ghi nhận trong trích dẫn cuối"),
+            element("h5", "Nội dung chunk"),
+            element("pre", d.excerpt ?? excerpts.get(d.excerpt_ref) ?? unavailable, "document-text"));
+        if (row.citation) detail.append(element("h5", "Trích dẫn cuối"),
+            element("blockquote", row.citation.quote ?? "Trace không lưu nội dung trích dẫn."));
+        const metadata = element("details");
+        metadata.append(element("summary", "Metadata và định danh nguồn"));
+        const metadataList = element("dl", "", "evidence-metadata");
+        for (const [name, value] of Object.entries({
+            "Chunk ID": d.chunk_id, "Document ID": d.document_id, "Revision": d.document_revision,
+            "Memory ID": d.memory_id, "Trang": d.page, "Trang cuối": d.page_end,
+            "Mục": d.context, "Processing key": d.processing_key,
+        })) metadataList.append(element("dt", name), element("dd", value ?? unavailable));
+        metadata.append(metadataList);
+        detail.append(metadata);
+
+        const scoring = element("details");
+        scoring.append(element("summary", "Điểm chính xác và thành phần RRF"));
+        const scores = element("dl", "", "evidence-metadata");
+        for (const [name, value] of Object.entries({
+            "BM25": d.bm25, "Cosine": d.similarity, "Khoảng cách vector": d.distance,
+            "Điểm RRF": d.rrf, "Đóng góp từ khóa": d.keyword_contribution,
+            "Đóng góp ngữ nghĩa": d.semantic_contribution, "Điểm cộng metadata": d.metadata_boost,
+        })) scores.append(element("dt", name), element("dd", value ?? unavailable));
+        scoring.append(scores);
+        detail.append(scoring, element("h5", "Quyết định đã ghi nhận"));
+        const reasons = element("ul");
+        for (const code of row.reasons) {
+            const item = element("li", `${evidenceReason(code)} `);
+            item.append(element("code", code));
+            const quotes = new Set(row.decisions.filter((decision) => decision.code === code && decision.quote)
+                .map((decision) => decision.quote));
+            for (const quote of quotes) item.append(element("blockquote", quote));
+            reasons.append(item);
+        }
+        detail.append(row.reasons.size ? reasons : element("p", "Trace không ghi lý do cho nguồn này."));
+        for (const [label, values] of [["Qwen proposal", row.proposals], ["Backend verified", row.verified]]) {
+            detail.append(element("h5", label));
+            const visible = values.filter((item) => !attempt.value.startsWith("v") || `v${item.attempt}` === attempt.value);
+            for (const item of visible) {
+                const run = records.find((record) => record.stage === "verification" && record.verification_id === item.attempt);
+                const method = directEvidenceAttempts.has(run?.attempt) ? "Backend xác minh trực tiếp, không gọi Qwen" : `Lần #${item.attempt}`;
+                detail.append(element("p", method), element("blockquote", item.text ?? unavailable));
+            }
+            if (!visible.length) detail.append(element("p", unavailable));
+        }
+        for (const [label, endpoint, id] of [["Mở chunk", "chunks", d.chunk_id], ["Mở tài liệu", "documents", d.document_id]]) {
+            if (!id) continue;
+            const button = element("button", label, "quiet");
+            button.type = "button";
+            button.addEventListener("click", async () => {
+                const result = element("p", "Đang tải…");
+                detail.append(result);
+                try {
+                    const live = await api(`/developer/${endpoint}/${id}`);
+                    if (d.processing_key && live.processing_key !== d.processing_key ||
+                        endpoint === "documents" && d.document_revision != null && live.revision !== d.document_revision) {
+                        result.textContent = "Phiên bản trong trace không còn khả dụng.";
+                    } else if (endpoint === "documents") {
+                        const link = element("a", live.filename);
+                        link.href = `/api/attachments/${id}`;
+                        result.replaceChildren(link);
+                    } else {
+                        result.replaceWith(element("pre", live.text, "document-text"));
+                    }
+                } catch (error) {
+                    result.textContent = error.message;
+                }
+            });
+            detail.append(button);
+        }
+    }
+
+    function renderRows() {
+        const inScope = (record) => (!requirement.value || String(record.requirement_id) === requirement.value) &&
+            (!attempt.value.startsWith("r") || `r${record.retrieval_id}` === attempt.value) &&
+            (!attempt.value.startsWith("v") || `v${record.verification_id}` === attempt.value);
+        const shortlistIdentity = (record) => {
+            const shortlist = records.find((item) => item.stage === "shortlist" &&
+                item.retrieval_id === record.retrieval_id && item.requirement_id === record.requirement_id);
+            return shortlist && new Set(shortlist.candidates.map((candidate) => candidate.chunk_id));
+        };
+        const factRecords = records.filter((record) => inScope(record) &&
+            (!file.value || record.candidates?.some((candidate) => candidate.filename === file.value)));
+        facts.replaceChildren(evidenceFactPanel(factRecords, shortlistIdentity, truncated));
+        for (const [key, button] of stageButtons) {
+            const stageRows = [...rows.values()].filter((row) => row.stages.has(key));
+            const present = records.some((record) => record.stage === key);
+            const skippedSemantic = key === "semantic" && skippedSemanticSearch(turn, records);
+            const skippedFusion = key === "fusion" && !present &&
+                records.some((record) => record.stage === "retrieval_fallback") && !truncated;
+            const notRun = key !== "final_citations" && (cache || skippedSemantic || skippedFusion);
+            const count = key === "final_citations" ? citations.length : stageRows.length;
+            const ftsOnly = key === "fusion" && count && !stageRows.some((row) => row.data.fusion_status === "scored");
+            const semanticError = key === "semantic" && turn.debug.events?.some((event) =>
+                event.stage === "semantic" && ["failed", "aborted"].includes(event.status));
+            const verified = key === "verification" && records.find((record) => record.stage === "verified");
+            let description = ftsOnly ? "chỉ từ khóa" : "đã ghi nhận";
+            if (verified) description = `${stageRows.filter((row) => row.verified.length > 0).length} đã xác minh`;
+            button.lastElementChild.textContent = present ? (count
+                ? `${count} ${key === "final_citations" ? "nguồn" : "ứng viên"} · ${description}`
+                : "0 ứng viên · không có kết quả") : notRun ? "Không chạy"
+                : semanticError ? "Đã thử · truy xuất thất bại" : "Thiếu dữ liệu trace";
+            button.setAttribute("aria-pressed", String(stage.value === key));
+        }
+        attemptDetail.replaceChildren();
+        const showChecks = attempt.value.startsWith("v") || ["verification", "qwen_proposal", "verified",
+            "verification_check", "verification_decision", "conflict_verification"].includes(stage.value);
+        if (showChecks) for (const [id, sources] of perAttempt) {
+            if (attempt.value.startsWith("v") && attempt.value !== `v${id}`) continue;
+            const events = records.filter((record) => record.verification_id === id);
+            const verification = events.find((record) => record.stage === "verification");
+            if (requirement.value && String(verification.requirement_id) !== requirement.value ||
+                attempt.value.startsWith("r") && `r${verification.retrieval_id}` !== attempt.value) continue;
+            const item = element("details");
+            item.open = attempt.value.startsWith("v");
+            const verified = events.find((record) => record.stage === "verified");
+            const direct = directEvidenceAttempts.has(verification.attempt);
+            item.append(element("summary", `Lần #${id} · ${direct ? "Backend xác minh trực tiếp" : verification.attempt} · ${verified?.status ?? unavailable}`),
+                element("p", verification.question),
+                element("p", `${direct ? "Nguồn backend kiểm tra" : "Nguồn gửi Qwen"}: ${sources.map((source) => `#${source.source_index} ${source.filename}`).join(" · ")}`),
+                element("p", Object.entries(verification.config).map(([name, value]) => `${name}=${value}`).join(" · ")));
+            for (const record of events) {
+                if (record.stage === "verification_decision") item.append(element("p",
+                    `${evidenceReason(record.reason)}${record.position != null ? ` · nguồn #${record.position}` : ""}`));
+                if (record.stage === "verification_check") item.append(element("p",
+                    `${record.check} · ${record.passed ? "PASS" : "FAIL"}`));
+                if (record.stage === "conflict_verification") {
+                    item.append(element("p", `Backend ${record.confirmed ? "xác nhận mâu thuẫn" : "chưa xác nhận mâu thuẫn"}`));
+                    for (const candidate of record.candidates) item.append(element("p",
+                        `${candidate.filename} · ${candidate.quote ?? unavailable}`));
+                }
+            }
+            attemptDetail.append(item);
+        }
+        const table = element("table");
+        const header = table.createTHead().insertRow();
+        for (const title of ["Tài liệu", "Chunk / bản", "BM25 / rank", "Cosine / rank", "RRF / rank",
+            "Shortlist", "Kiểm chứng", "Trích dẫn", "Lý do"]) {
+            const cell = element("th", title);
+            cell.scope = "col";
+            header.append(cell);
+        }
+        const body = table.createTBody();
+        const print = (value) => value ?? "—";
+        const rankField = {keyword_match: "fts_match_rank", keyword: "keyword_rank", semantic: "semantic_result_rank",
+            fusion: "fusion_rank", reprioritization: "reprioritized_rank"}[stage.value];
+        const ordered = [...rows.values()];
+        if (rankField) ordered.sort((a, b) => (a.data[rankField] ?? Infinity) - (b.data[rankField] ?? Infinity));
+        for (const row of ordered) {
+            const d = row.data;
+            if (file.value && d.filename !== file.value ||
+                requirement.value && String(row.record.requirement_id) !== requirement.value ||
+                attempt.value.startsWith("r") && `r${row.record.retrieval_id}` !== attempt.value ||
+                attempt.value.startsWith("v") && !row.attempts.has(attempt.value.slice(1)) ||
+                stage.value && !row.stages.has(stage.value) ||
+                status.value && !row.stages.has(status.value) && !row.reasons.has(status.value)) continue;
+            const tr = body.insertRow();
+            if (row.citation) tr.classList.add("evidence-cited");
+            const button = element("button", d.filename ?? unavailable, "quiet");
+            button.type = "button";
+            button.addEventListener("click", () => showCandidate(row));
+            tr.insertCell().append(button);
+            const checkAttempt = (item) => !attempt.value.startsWith("v") || `v${item.attempt}` === attempt.value;
+            const decisions = row.decisions.filter(checkAttempt);
+            const rejected = decisions.some((decision) => decision.stage === "verification_decision");
+            const notProposed = decisions.some((decision) => decision.code === "qwen_not_proposed");
+            const shortlistStatus = row.stages.has("shortlist") ? "Được giữ"
+                : [...row.reasons].some((code) => shortlistExclusions.has(code)) ? "Bị loại khỏi shortlist" : "—";
+            const rrf = d.fusion_status === "fts_tail" ? "FTS nối đuôi · không tính RRF"
+                : d.fusion_status === "keyword_only" ? "Chỉ từ khóa · không tính RRF"
+                    : `${evidenceScore(d.rrf)} / ${print(d.fusion_rank)} → ${print(d.reprioritized_rank)}`;
+            for (const value of [
+                `${print(d.chunk_id)} / ${print(d.document_revision)}`,
+                `${evidenceScore(d.bm25)} / ${print(d.fts_match_rank)} → ${print(d.keyword_rank)} → ${print(d.lexical_rank)}`,
+                `${evidenceScore(d.similarity)} / ${print(d.vector_rank)} → ${print(d.semantic_result_rank)} → ${print(d.semantic_rank)}`,
+                rrf, shortlistStatus,
+                row.verified.some(checkAttempt) ? "Đã xác minh" : rejected ? "Backend đã bác đề xuất"
+                    : row.proposals.some(checkAttempt) ? "Có đề xuất" : notProposed ? "Qwen không đề xuất" : "—",
+                row.citation ? "Được trích dẫn" : "—",
+            ]) tr.insertCell().textContent = value;
+            for (const [index, value] of [[2, d.bm25], [3, d.similarity], [4, d.rrf]]) {
+                if (value != null) tr.cells[index].title = String(value);
+            }
+            const reasonList = element("ul", "", "evidence-row-reasons");
+            const rowReasons = new Map(decisions.map((item) => [item.code, item.stage]));
+            if (row.citation) rowReasons.set("final_citation", "final_citations");
+            for (const [code, decisionStage] of rowReasons) {
+                const scope = decisionStage === "fact_decision" ? "Câu trong chunk · " : "";
+                reasonList.append(element("li", scope + evidenceReason(code)));
+            }
+            tr.insertCell().append(reasonList.children.length ? reasonList : element("span", "Chưa ghi nhận"));
+        }
+        list.replaceChildren(body.rows.length ? table : element("p", "Không có ứng viên hiển thị với bộ lọc hiện tại."));
+    }
+    renderRows();
+}
+
 async function loadDeveloperPage(offset = 0) {
     const request = ++developerRequest;
     const [dataset, kind] = $("#developer-dataset").value.split(":");
@@ -812,7 +1558,9 @@ async function loadDeveloperPage(offset = 0) {
                         try {
                             const row = await api("/developer/" + dataset + "/" + item.id);
                             if (request !== developerRequest) return;
-                            detail.textContent = JSON.stringify(row, null, 2);
+                            detail.replaceChildren();
+                            if (dataset === "turns") renderEvidenceTrace(detail, row);
+                            else detail.append(element("pre", JSON.stringify(row, null, 2), "document-text"));
                             detail.hidden = false;
                             status.textContent = "";
                         } catch (error) {

@@ -1,10 +1,28 @@
 import json
+import re
 
 from app.models.chat import DocumentChatResponse
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.memory_repository import ACTIVE_SOURCE, CHUNK_TEXT
+from app.services.document_service import normalize_excerpt
 
 TTL = 7 * 24 * 60 * 60
+
+
+def citation_matches_live_chunk(text: str, excerpt: str, quote: str | None) -> bool:
+    if text == excerpt:
+        return True
+    # Narrowed citations are produced by the output gate from verified quotes.
+    # Validate every segment against the identified live chunk, without matching
+    # inside words, fractional numbers, or comma-separated quantities.
+    if not quote or excerpt != quote:
+        return False
+    chunk = normalize_excerpt(text)
+    for segment in quote.split("\n\n"):
+        normalized = normalize_excerpt(segment)
+        if not normalized or not re.search(rf"(?<!\w)(?<!\d[.,]){re.escape(normalized)}(?!\w|[.,]\d)", chunk):
+            return False
+    return True
 
 
 def sources_live(db, reply: DocumentChatResponse, *, require_chunks: bool = False) -> bool:
@@ -29,7 +47,7 @@ def sources_live(db, reply: DocumentChatResponse, *, require_chunks: bool = Fals
             chunk = db.execute(f"""SELECT {CHUNK_TEXT} FROM memory_chunks c JOIN memory_items i ON i.id=c.memory_id
                 LEFT JOIN document_texts d ON d.processing_key=i.processing_key WHERE c.id=? AND c.memory_id=?""",
                 (source.chunk_id,source.memory_id)).fetchone()
-            if chunk is None or chunk[0] != source.excerpt:
+            if chunk is None or not citation_matches_live_chunk(chunk[0], source.excerpt, source.quote):
                 return False
         elif require_chunks:
             return False

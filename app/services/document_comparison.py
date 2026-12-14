@@ -6,6 +6,8 @@ from decimal import Decimal
 from app.models.chat import DocumentChatResponse, DocumentSource, EvidenceAssessment, EvidenceFinding
 from app.services.document_service import NO_EVIDENCE, assess_evidence, conflicting_quantities, normalized_words, search_terms
 from app.services.developer_debug import event
+from app.services.evidence_facts import FEE_ATTRIBUTE, clauses, requested_fact_attributes
+from app.services.evidence_units import QUANTITY_IN_SENTENCE, normalized_quantity
 
 OPERATIONS = {
     "sum": r"^tong\b|\b(?:tinh tong|tong so|tong cong|cong lai)\b",
@@ -53,6 +55,10 @@ class Comparison:
     metric: str
     entities: tuple[str, str]
     literal_names: tuple[str, str] = ("", "")
+    attributes: tuple[str, str] = ("", "")
+
+    def requirement(self, side: int) -> str:
+        return f"{self.attributes[side] or self.metric} cua {self.entities[side]} la bao nhieu?"
 
 
 def folded(text: str) -> str:
@@ -63,9 +69,50 @@ def operation_for(question: str) -> str | None:
     return next((name for name, pattern in OPERATIONS.items() if re.search(pattern, folded(question))), None)
 
 
+def fee_requirements(question: str) -> tuple[str, list[str]] | None:
+    """Parse a fee list with one explicitly shared owner."""
+    raw = question.strip().rstrip("?.")
+    if re.search(r"\b(?:neu|khi|tru khi|hoac|va neu|theo)\b", folded(raw)):
+        return None
+    tail = re.search(r"\s+(?:(?:chênh lệch|chenh lech|là|la)\s+)?(?:bao nhiêu|bao nhieu)$", raw, re.I)
+    if not tail:
+        return None
+    body = raw[:tail.start()]
+    body = re.sub(r"^(?:tính|tinh)\s+(?:tổng|tong|chênh lệch|chenh lech)\s+", "", body, flags=re.I)
+    prefix = re.fullmatch(r"(.+?)\s+thu\s+(.+)", body, re.I)
+    suffix = re.fullmatch(r"(.+?)\s+(?:của|cua)\s+(.+)", body, re.I)
+    if prefix:
+        owner, items = prefix.groups()
+    elif suffix:
+        items, owner = suffix.groups()
+    else:
+        return None
+    if not 1 <= len(owner.split()) <= 8 or not search_terms(owner):
+        return None
+    labels = re.split(r"\s+(?:và|va|and)\s+|\s*,\s*(?:(?:và|va)\s+)?", fold_preserving_commas(items))
+    if not 2 <= len(labels) <= 6:
+        return None
+    matched = [FEE_ATTRIBUTE.fullmatch(label if label.startswith("phi ") else "phi " + label)
+               for label in labels]
+    if not all(matched) or not labels[0].startswith("phi "):
+        return None
+    subtypes = [item[1] for item in matched]
+    return (owner, [f"phi {subtype}" for subtype in subtypes]) if len(set(subtypes)) == len(subtypes) else None
+
+
+def fold_preserving_commas(text: str) -> str:
+    return ",".join(folded(item) for item in text.split(","))
+
+
 def comparison_for(question: str) -> Comparison | None:
     operation = operation_for(question)
     if not operation:
+        return None
+    if operation in {"difference", "sum", "average"} and (request := fee_requirements(question)):
+        owner, labels = request
+        if len(labels) == 2:
+            entity = folded(owner)
+            return Comparison(operation, "phi", (entity, entity), attributes=tuple(labels))
         return None
     body = SUFFIX.sub("", PREFIX.sub("", folded(question)))
     metric, connector, entities = body.partition(" cua ")
@@ -121,6 +168,8 @@ def source_quantity(excerpt: str) -> tuple[Decimal, str] | None:
 
 
 def scoped_candidates(plan: Comparison, side: int, candidates: list[DocumentSource]) -> list[DocumentSource]:
+    if plan.attributes[side]:
+        return fee_candidates(plan.entities[side], plan.attributes[side], candidates)
     subject = search_terms(plan.entities[side])
     other = search_terms(plan.entities[1 - side]) - subject
     other_tail = plan.entities[1 - side].split()[-1]
@@ -162,10 +211,35 @@ def scoped_candidates(plan: Comparison, side: int, candidates: list[DocumentSour
     return selected
 
 
-def numeric_evidence(candidates: list[DocumentSource]) -> DocumentChatResponse:
+def fee_candidates(owner: str, label: str, candidates: list[DocumentSource]) -> list[DocumentSource]:
+    required = requested_fact_attributes(label)
+    selected = []
+    for source in candidates:
+        for sentence in clauses(source.excerpt):
+            attributes = requested_fact_attributes(sentence)
+            # A bare topic or heading cannot scope another entity's fee.
+            before_value = folded(sentence.partition(" là ")[0])
+            if (attributes != required or not re.search(r"(?<!\w)" + re.escape(folded(owner)) + r"(?!\w)", before_value)
+                    or re.search(r"\b(?:neu|khi|tru|chi|cho|tu|sau|truoc|khong|theo|ap dung)\b", folded(sentence))):
+                continue
+            quantities = list(QUANTITY_IN_SENTENCE.finditer(sentence))
+            if len(quantities) == 1 and normalized_quantity(quantities[0])[0] == "currency_vnd":
+                selected.append(source.model_copy(update={"excerpt": sentence, "quote": sentence}))
+    return selected
+
+
+def fee_scope(question: str) -> tuple[str, str] | None:
+    match = re.fullmatch(r"(phi .+?) cua (.+?) (?:la )?bao nhieu", folded(question))
+    if match and FEE_ATTRIBUTE.fullmatch(match[1]):
+        return match[2], match[1]
+    return None
+
+
+def numeric_evidence(candidates: list[DocumentSource], *, currency: bool = False) -> DocumentChatResponse:
     facts = {}
     for source in candidates:
-        quantity = source_quantity(source.excerpt)
+        match = QUANTITY_IN_SENTENCE.search(source.excerpt) if currency else None
+        quantity = normalized_quantity(match) if match else source_quantity(source.excerpt)
         if quantity is not None:
             facts.setdefault(quantity, source)
     if not facts:
@@ -187,7 +261,7 @@ def combine_evidence(plan: Comparison, results: list[DocumentChatResponse]) -> D
     for index, result in enumerate(results, 1):
         lines.append(f"Nguồn cho vế {index}\n{result.answer or NO_EVIDENCE}")
         sources.extend(result.sources)
-        requirement = f"{plan.metric} — {plan.entities[index - 1]}"
+        requirement = plan.requirement(index - 1) if any(plan.attributes) else f"{plan.metric} — {plan.entities[index - 1]}"
         if result.evidence:
             findings.extend(item.model_copy(update={"requirement": requirement}) for item in result.evidence.findings)
         else:
@@ -199,6 +273,10 @@ def combine_evidence(plan: Comparison, results: list[DocumentChatResponse]) -> D
         if len(values) == 1 and None not in values and (not result.evidence or result.evidence.status == "sufficient"):
             quantities.append(next(iter(values)))
     if plan.operation in {"sum", "average", "difference", "compare"}:
+        if any(plan.attributes) and len(quantities) == 2 and quantities[0][1] != quantities[1][1]:
+            # The fee plan admits only VND quantities. Convert equivalent units for arithmetic.
+            normalized = [normalized_quantity(QUANTITY_IN_SENTENCE.search(result.answer)) for result in results]
+            quantities = [(value, "đồng") for _, value in normalized]
         calculation = quantity_answer(plan.operation, quantities)
         event("calculation", method="verified_operands", operation=plan.operation,
               operands=[{"value": str(value), "unit": unit} for value, unit in quantities],

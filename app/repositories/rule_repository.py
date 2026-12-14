@@ -1,4 +1,5 @@
 from app.repositories.chat_repository import ChatRepository, RepositoryError
+from app.services.developer_debug import evidence
 
 PRIORITY = {"block_topic": 300, "require_sources": 200, "style": 100}
 
@@ -13,7 +14,12 @@ class RuleRepository:
 
     @classmethod
     def check_revision(cls, db, expected: int | None) -> None:
-        if expected is not None and cls.revision(db) != expected:
+        if expected is None:
+            return
+        actual = cls.revision(db)
+        evidence("rule_revision", expected=expected, actual=actual,
+                 status="matched" if actual == expected else "mismatch")
+        if actual != expected:
             raise RepositoryError("Quy tắc vừa thay đổi. Hãy gửi lại câu hỏi.", 409)
 
     def snapshot(self, conversation_id: int | None, *, include_inactive: bool = False) -> tuple[int, list[dict]]:
