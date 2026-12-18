@@ -43,5 +43,5 @@ memory-snapshots/
 !.env.sample
 /.chatbox-e2e-*/
 /.resume*/
-/tests/evaluation/review/*
-!/tests/evaluation/review/final-inspector.png
+/tests/
+/demo/

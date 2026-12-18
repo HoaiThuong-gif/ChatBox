@@ -84,7 +84,16 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
         message.append(cards);
     }
     if (status.clarification) message.append(element("p", "Cần làm rõ câu hỏi", "cache-note"));
-    if (content) message.append(element("p", content));
+    if (role === "assistant" && content?.startsWith("STT | Nội dung theo tài liệu\n--- | ---\n")) {
+        const table = element("table", "", "answer-table");
+        content.split("\n").forEach((line, index) => {
+            if (index === 1) return;
+            const row = table.insertRow();
+            const [number, ...text] = line.split(" | ");
+            for (const cell of [number, text.join(" | ")]) row.append(element(index ? "td" : "th", cell));
+        });
+        message.append(table);
+    } else if (content) message.append(element("p", content));
     if (status.interpreted_question) {
         const context = element("details", "", "source");
         context.append(element("summary", "Câu hỏi dùng để tìm nguồn"), element("p", status.interpreted_question));
@@ -181,9 +190,9 @@ function syncControls() {
         "#answer-mode", "#send-button"]) {
         $(selector).disabled = busy || !active || Boolean(pending);
     }
-    for (const button of document.querySelectorAll("#conversation-list button, #pending-files button, #memory-view button, #rules-view button")) {
+    for (const button of document.querySelectorAll("#conversation-list button, #pending-files button, #pinned-files button, #memory-view button, #rules-view button")) {
         button.disabled = busy || reprocessing.has(button.dataset.reprocessId)
-            || (Boolean(pending) && button.closest("#pending-files") !== null)
+            || (Boolean(pending) && button.closest("#pending-files, #pinned-files") !== null)
             || (button.id === "clear-memory" && !$("#memory-list button"));
     }
 }
@@ -227,7 +236,40 @@ function renderConversations() {
     }
 }
 
+const MB = 1024 * 1024;
+function batchError(files) {
+    if (files.length > 50) return "Chọn tối đa 50 tệp mỗi lần.";
+    if (files.some(file => !/\.(md|pdf|docx?)$/i.test(file.name) || file.size > 5 * MB)) {
+        return "Chọn tệp .md, .pdf, .doc hoặc .docx, tối đa 5 MB mỗi tệp.";
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > 100 * MB) return "Tổng dung lượng tối đa 100 MB.";
+    return "";
+}
+
+async function savePins(ids) {
+    if (!active || pendingTurns.has(active.id)) throw new Error("Hãy chờ lượt trả lời hiện tại hoàn tất.");
+    const target = active;
+    target.pins = await api(`/conversations/${target.id}/pins`, jsonOptions("PUT", {document_ids: ids}));
+    if (active === target) renderPins();
+}
+
+function renderPins() {
+    const area = $("#pinned-files");
+    area.replaceChildren();
+    const pins = active?.pins || [];
+    if (!pins.length) return;
+    const clear = element("button", "Bỏ ghim tất cả", "quiet");
+    clear.type = "button";
+    clear.onclick = () => runAction(() => savePins([]));
+    area.append(element("span", "Đang ghim", "cache-note"), ...pins.map(file => fileCard(file, () =>
+        runAction(() => savePins(pins.filter(p => p !== file).map(p => p.document_id))))), clear);
+}
+
 function renderAttachments() {
+    const info = $("#batch-info");
+    info.hidden = !attachments.length;
+    const size = attachments.reduce((sum, file) => sum + (file.local?.size || 0), 0);
+    info.textContent = attachments.length ? `${attachments.length}/50 tệp · ${(size / MB).toFixed(2)}/100 MB` : "";
     $("#pending-files").replaceChildren(...attachments.map((file, index) => fileCard(file, () => {
         attachments.splice(index, 1);
         renderAttachments();
@@ -235,20 +277,16 @@ function renderAttachments() {
 }
 
 function addAttachments(files) {
+    const selected = [...attachments];
     for (const file of files) {
-        if (attachments.length >= 4) {
-            chatError.textContent = "Mỗi tin nhắn đính kèm tối đa 4 tệp.";
-            break;
-        }
-        if (!/\.(md|pdf|docx?)$/i.test(file.filename) || file.byte_size > 5 * 1024 * 1024) {
-            chatError.textContent = "Chọn tệp .md, .pdf, .doc hoặc .docx, tối đa 5 MB mỗi tệp.";
-            continue;
-        }
-        if (!attachments.some((current) => current.filename === file.filename && current.byte_size === file.byte_size
-            && current.local.lastModified === file.local.lastModified)) {
-            attachments.push(file);
+        if (!selected.some((current) => current.filename === file.filename && current.byte_size === file.byte_size
+            && current.local?.lastModified === file.local.lastModified)) {
+            selected.push(file);
         }
     }
+    chatError.textContent = batchError(selected.map(file => file.local || {name: file.filename, size: 0}));
+    if (chatError.textContent) return;
+    attachments = selected;
     renderAttachments();
 }
 
@@ -258,6 +296,7 @@ async function openConversation(id) {
     let loaded = id ? await api(`/conversations/${id}`) : null;
     if (pendingAtLoad && !pendingTurns.has(id)) loaded = await api(`/conversations/${id}`);
     active = loaded;
+    renderPins();
     const url = new URL(location.href);
     if (active) url.searchParams.set("conversation", active.id);
     else url.searchParams.delete("conversation");
@@ -304,11 +343,14 @@ form.addEventListener("submit", async (event) => {
     const formData = new FormData();
     formData.set("question", question);
     formData.set("mode", modeInput.value);
-    for (const file of attachments) formData.append("files", file.local);
+    for (const file of attachments) {
+        if (file.local) formData.append("files", file.local);
+        else formData.append("document_ids", file.document_id);
+    }
     const pending = {
         question: question || "Đọc tài liệu đính kèm.",
         files: attachments.map(({ filename, byte_size }) => ({ filename, byte_size })),
-        status: attachments.length ? "Đang đọc tài liệu và xử lý tin nhắn…" : "Đang xử lý tin nhắn…",
+        status: attachments.length ? `Đang xử lý ${attachments.length} tệp và tin nhắn…` : "Đang xử lý tin nhắn…",
     };
     pending.node = appendMessage("user", pending.question, [], pending.files);
     pendingTurns.set(id, pending);
@@ -701,6 +743,41 @@ async function updateLibrary(file, document, independent = false) {
     }
 }
 
+let progressTimer;
+async function refreshAnalysis() {
+    clearTimeout(progressTimer);
+    if (memoryView.hidden || accountRequests.signal.aborted) return;
+    const reports = await api("/document-analysis");
+    let pending = false;
+    for (const report of reports) {
+        const label = document.getElementById(`analysis-${report.id}-${report.revision}`);
+        if (!label) continue;
+        const state = {pending: "Đang chờ phân tích", ready: "Đã phân tích", error: "Tạm dừng",
+            review: "Cần kiểm tra", inactive: "Chưa học vào Memory"};
+        const parts = [report.done && report.state === "pending" ? "Đang phân tích" : state[report.state]];
+        if (report.total) parts.push(`${report.done}/${report.total} đoạn`);
+        if (report.pages) parts.push(`${report.ok}/${report.pages} trang đạt kiểm tra`);
+        label.textContent = parts.join(" · ");
+        for (const warning of [report.error, ...report.warnings].filter(Boolean)) {
+            label.append(element("div", warning));
+        }
+        if (report.state === "error") {
+            const retry = element("button", "Phân tích lại phần còn thiếu", "quiet");
+            retry.type = "button";
+            retry.onclick = () => runAction(async () => {
+                await api(`/document-analysis/${report.id}/retry`, {method: "POST"});
+                await refreshAnalysis();
+            });
+            label.append(retry);
+        }
+        pending ||= report.state === "pending";
+    }
+    clearTimeout(progressTimer);
+    if (pending) progressTimer = setTimeout(() => refreshAnalysis().catch(error => {
+        memoryFeedback.textContent = error.message;
+    }), 3000);
+}
+
 async function renderDocumentLibrary() {
     const documents = await api("/documents");
     $("#document-library").replaceChildren(...documents.map((document) => {
@@ -733,15 +810,75 @@ async function renderDocumentLibrary() {
                 $("#document-library-status").textContent = `Đã xóa “${document.filename}”.`;
             });
         });
-        row.append(link, element("span", ` · Bản ${document.revision} `), replace, replacement, remove);
+        const use = element("button", "Dùng trong chat", "quiet");
+        const pin = element("button", "Ghim vào hội thoại", "quiet");
+        pin.type = "button";
+        pin.onclick = () => runAction(async () => {
+            if (active) await openConversation(active.id);
+            else await createConversation();
+            const ids = new Set(active.pins.map(file => file.document_id));
+            ids.add(document.id);
+            if (ids.size > 50) throw new Error("Chỉ ghim tối đa 50 tài liệu.");
+            await savePins([...ids]);
+            questionInput.focus();
+        });
+        use.type = "button";
+        use.onclick = () => runAction(async () => {
+            if (active) await openConversation(active.id);
+            else await createConversation();
+            if (attachments.some(file => file.document_id === document.id)) return;
+            if (attachments.length >= 50) {
+                chatError.textContent = "Mỗi tin nhắn đính kèm tối đa 50 tệp.";
+                return;
+            }
+            attachments.push({filename: document.filename, document_id: document.id, byte_size: document.byte_size});
+            renderAttachments();
+            questionInput.focus();
+        });
+        const progress = element("div", "", "analysis-progress");
+        progress.id = `analysis-${document.id}-${document.revision}`;
+        row.append(link, element("span", ` · Bản ${document.revision} `), use, pin, replace, replacement, remove, progress);
         return row;
     }));
+    await refreshAnalysis();
+}
+
+async function uploadLibraryBatch(files) {
+    const status = $("#document-library-status");
+    status.textContent = batchError(files);
+    if (status.textContent) return;
+    if (files.length === 1) return updateLibrary(files[0]);
+    const signal = accountRequests.signal;
+    const notes = [];
+    let saved = 0, duplicates = 0;
+    $("#document-name-conflict").replaceChildren();
+    for (const [index, file] of files.entries()) {
+        if (signal.aborted) return;
+        status.textContent = `Đang xử lý ${index + 1}/${files.length} · ${file.name}`;
+        try {
+            const result = await api("/documents", {method: "POST", body: documentFileData(file)});
+            if (result.operation === "duplicate") duplicates++;
+            else saved++;
+            if (result.extraction_warning) notes.push(`${file.name}: ${result.extraction_warning}`);
+        } catch (error) {
+            const reason = error.code === "document_name_conflict"
+                ? "Trùng tên. Tải riêng tệp này để chọn cách cập nhật." : error.message;
+            notes.push(`${file.name}: ${reason}`);
+            if (!error.status || error.status === 401) break;
+        }
+    }
+    if (signal.aborted) return;
+    const remaining = files.length - saved - duplicates;
+    status.textContent = [`Đã thêm ${saved} tệp · Trùng nội dung ${duplicates} · Chưa tải ${remaining}`, ...notes].join("\n");
+    if (!remaining) $("#document-library-form").reset();
+    await renderDocumentLibrary();
+    await renderMemory();
 }
 
 $("#document-library-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    const file = $("#library-file").files[0];
-    if (file) runAction(() => updateLibrary(file));
+    const files = Array.from($("#library-file").files);
+    if (files.length) runAction(() => uploadLibraryBatch(files));
 });
 
 memoryButton.addEventListener("click", () => runAction(async () => {
@@ -1180,6 +1317,8 @@ function renderEvidenceTrace(container, turn) {
     }
     const unavailable = "NOT_AVAILABLE";
     const overview = element("section", "", "evidence-trace-overview");
+    const intent = turn.debug.events?.find(row => row.stage === "conversation_intent");
+    if (intent) overview.append(element("p", `Ý định: ${intent.kind} · ${intent.action} · ${intent.requested_mode}`, "turn-intent"));
     overview.append(element("h3", "Evidence Selection Trace"), element("p", turn.question ?? unavailable),
         element("p", `Chuẩn hóa: ${routing?.normalized_question ?? unavailable}`),
         element("p", `Truy vấn hiệu lực: ${routing?.effective_question ?? unavailable}`),
@@ -1522,7 +1661,7 @@ function renderEvidenceTrace(container, turn) {
 async function loadDeveloperPage(offset = 0) {
     const request = ++developerRequest;
     const [dataset, kind] = $("#developer-dataset").value.split(":");
-    const canSearch = !["overview", "vectors"].includes(dataset);
+    const canSearch = !["overview", "vectors", "cache-stats"].includes(dataset);
     $("#developer-query-label").hidden = !canSearch;
     $("#developer-outcome-label").hidden = dataset !== "turns";
     const query = new URLSearchParams({ limit: developerPageSize, offset,
@@ -1548,6 +1687,12 @@ async function loadDeveloperPage(offset = 0) {
             developerNext = data.next_offset;
             previousButton.hidden = offset === 0;
             nextButton.hidden = developerNext === null;
+            if (dataset === "cache-stats") {
+                const summary = data.summary;
+                const rate = summary.hit_rate === null ? "—" : (summary.hit_rate * 100).toFixed(1) + "%";
+                results.append(element("p", `7 ngày · ${summary.lookups} lượt tra · Dùng lại ${rate} · Exact ${summary.counts.exact || 0} · Semantic ${summary.counts.semantic || 0} · Trượt ${summary.counts.miss || 0}`));
+                results.append(element("pre", JSON.stringify(summary, null, 2), "document-text"));
+            }
             for (const item of data.items) {
                 if (["documents", "memory", "chunks", "turns"].includes(dataset)) {
                     const label = item.filename || item.source || item.question || ("#" + item.id);
@@ -1726,6 +1871,7 @@ function endAccountSession() {
     currentUser = active = editedRule = null;
     conversations = [];
     attachments = [];
+    renderAttachments();
     memoryQuery = "";
     pendingTurns.clear();
     reprocessing.clear();

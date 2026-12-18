@@ -217,6 +217,7 @@ class MemoryRepository:
                 condition = "json_extract(value, '$.memory_id') = ?"
                 params.append(memory_id)
             if keys:
+                db.executemany("DELETE FROM document_analysis WHERE processing_key=?", [(key,) for key in keys])
                 identity = "json_extract(value, '$.processing_key')"
                 condition += f""" OR substr({identity}, instr({identity}, ':') + 1)
                                   IN (SELECT value FROM json_each(?))"""
@@ -278,7 +279,7 @@ class MemoryRepository:
                   read_documents: list[DocumentRead] | None = None, *, context_mode: str | None = None,
                   rule_revision: int | None = None, search_generation: int | None = None,
                   operational: bool = False, output_gate=None,
-                  checked_attachments: list[dict] | None = None) -> DocumentChatResponse:
+                  checked_attachments: list[dict] | None = None, turn_context: dict | None = None) -> DocumentChatResponse:
         with self.chat.connect(write=True) as db:
             self.chat.require_conversation(db, conversation_id)
             self.check_revision(db, expected_revision)
@@ -321,6 +322,11 @@ class MemoryRepository:
                  json.dumps([item.model_dump() for item in read_documents or []], ensure_ascii=False)),
             ).lastrowid
             self.chat.save_evidence(db, message_id, reply)
+            if turn_context and not operational:
+                db.execute("""INSERT INTO turn_context(message_id,user_message_id,intent_kind,action,
+                    reference_id,scope_json,rule_revision) VALUES(?,?,?,?,?,?,?)""",
+                    (message_id,user_id,turn_context["kind"],turn_context["action"],turn_context.get("reference_id"),
+                     json.dumps(turn_context["scope"]),rule_revision))
             if reply.answer_origin in {"memory","mixed"} or reply.sources:
                 db.execute("INSERT INTO message_delivery(message_id,answer_origin) VALUES (?,?)",
                            (user_id,reply.answer_origin or "memory"))

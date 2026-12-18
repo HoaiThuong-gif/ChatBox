@@ -14,6 +14,13 @@ GENERATED_FILENAME = re.compile(r"[a-f0-9]{32}\.(md|pdf|doc|docx)")
 logger = logging.getLogger(__name__)
 
 
+ANALYSIS_SCHEMA = """CREATE TABLE IF NOT EXISTS document_analysis (
+    processing_key TEXT PRIMARY KEY REFERENCES document_texts(processing_key) ON DELETE CASCADE,
+    version TEXT NOT NULL, state TEXT NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL,
+    payload TEXT NOT NULL, error TEXT
+)"""
+
+
 class RepositoryError(Exception):
     def __init__(self, message: str, status_code: int = 404, *, code: str | None = None) -> None:
         super().__init__(message)
@@ -96,6 +103,7 @@ class ChatRepository:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("snapshot_schema.sql").read_text(encoding="utf-8"))
             if db.execute("PRAGMA user_version").fetchone()[0] < 10:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("phase4_migration.sql").read_text(encoding="utf-8"))
+            db.execute(ANALYSIS_SCHEMA)
             stored = {row[0] for row in db.execute("SELECT storage_name FROM documents")}
             # Thu hồi file chưa kịp gắn vào DB nếu tiến trình dừng giữa một lần ghi.
             for path in self.uploads.iterdir():
@@ -167,7 +175,42 @@ class ChatRepository:
                 message["evidence"] = json.loads(message.pop("assessment_json") or "null")
                 message["attachments"] = attachments.get(message["id"], [])
                 messages.append(message)
-            return {**conversation, "messages": messages}
+            return {**conversation, "messages": messages, "pins": self.pins(db, conversation_id)}
+
+    @staticmethod
+    def pins(db, conversation_id: int) -> list[dict]:
+        # Keep deleted pins visible until explicitly removed. Never widen the scope silently.
+        return [dict(row) for row in db.execute("""SELECT p.document_id,
+            coalesce(d.filename,'Tài liệu đã xóa') AS filename,coalesce(d.byte_size,0) AS byte_size
+            FROM conversation_pins p LEFT JOIN documents d ON d.id=p.document_id
+            WHERE p.conversation_id=? ORDER BY p.position""", (conversation_id,))]
+
+    def set_pins(self, conversation_id: int, ids: list[int]) -> list[dict]:
+        ids = list(dict.fromkeys(ids))
+        with self.connect(write=True) as db:
+            self.require_conversation(db, conversation_id)
+            for document_id in ids:
+                self.require_document(db, document_id)
+            db.execute("DELETE FROM conversation_pins WHERE conversation_id=?", (conversation_id,))
+            db.executemany("INSERT INTO conversation_pins VALUES (?,?,?)",
+                           [(conversation_id,i,doc) for i,doc in enumerate(ids)])
+            db.execute("UPDATE conversations SET document_id=NULL WHERE id=?", (conversation_id,))
+            return self.pins(db, conversation_id)
+
+    def last_turn(self, conversation_id: int) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("""SELECT a.id,u.content AS question,c.intent,c.memory_revision,
+                a.sources_json,e.assessment_json,d.answer_origin,t.action,t.reference_id,
+                t.scope_json,t.rule_revision
+                FROM messages a LEFT JOIN turn_context t ON t.message_id=a.id
+                JOIN messages u ON u.id=coalesce(t.user_message_id,a.id-1) AND u.conversation_id=a.conversation_id
+                LEFT JOIN message_context c ON c.message_id=u.id
+                LEFT JOIN message_delivery d ON d.message_id=a.id
+                LEFT JOIN message_evidence e ON e.message_id=a.id
+                WHERE a.conversation_id=? AND a.role='assistant' AND u.role='user'
+                AND NOT EXISTS(SELECT 1 FROM operational_messages o WHERE o.message_id=a.id)
+                ORDER BY a.id DESC LIMIT 1""",(conversation_id,)).fetchone()
+            return dict(row) if row else None
 
     def rename_conversation(self, conversation_id: int, title: str) -> dict:
         with self.connect(write=True) as db:
@@ -183,6 +226,7 @@ class ChatRepository:
     def select_document(self, conversation_id: int, document_id: int | None) -> dict:
         with self.connect(write=True) as db:
             self.require_conversation(db, conversation_id)
+            db.execute("DELETE FROM conversation_pins WHERE conversation_id=?", (conversation_id,))
             if document_id is not None:
                 self.require_document(db, document_id)
             db.execute("UPDATE conversations SET document_id = ? WHERE id = ?", (document_id, conversation_id))
@@ -204,10 +248,9 @@ class ChatRepository:
                 LEFT JOIN message_delivery delivery ON delivery.message_id=m.id
                 WHERE m.conversation_id = ? AND
                     NOT EXISTS (SELECT 1 FROM operational_messages op WHERE op.message_id=m.id) AND
-                    ((m.role = 'user' AND c.mode IS NULL) OR c.mode = ?
-                      AND (? = 0 OR m.role = 'user'))
+                    ((? = 1 AND m.role='user') OR (? = 0 AND c.mode='normal'))
                 ORDER BY m.id DESC LIMIT 10""",
-                (conversation_id, "grounded" if grounded else "normal", grounded)).fetchall()
+                (conversation_id, grounded, grounded)).fetchall()
             return [dict(row) for row in reversed(rows)]
 
     def latest_question_mode(self, conversation_id: int) -> str | None:
@@ -316,6 +359,8 @@ class ChatRepository:
 
     @staticmethod
     def save_processed_document(db, processed: dict, *, refresh: bool = False) -> None:
+        if refresh:
+            db.execute("DELETE FROM document_analysis WHERE processing_key=?", (processed["processing_key"],))
         conflict = """DO UPDATE SET extracted_text = excluded.extracted_text, chunks_json = excluded.chunks_json,
             pages_json = excluded.pages_json, report_json = excluded.report_json, review_reason = NULL""" if refresh else "DO NOTHING"
         db.execute(

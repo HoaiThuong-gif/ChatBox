@@ -33,7 +33,7 @@ COVERAGE_DENOMINATOR = 2
 DOCUMENT_EXTENSIONS = {".md", ".pdf", ".doc", ".docx"}
 # Tăng phiên bản khi cách đọc hoặc cách chia đoạn thay đổi.
 EXTRACTION_VERSION = "extraction-8"
-RETRIEVAL_VERSION = "hybrid-10-requirement-verification"
+RETRIEVAL_VERSION = "hybrid-12-full-analysis"
 NO_EVIDENCE = "Không đủ thông tin trong tài liệu để trả lời câu hỏi này."
 CALENDAR_YEAR = re.compile(r"\b(?:nam|year) (20\d{2})\b")
 CLOCK = r"(\d{1,2})(?::([0-5]\d)|\s+(?:giờ|gio)(?:\s+([0-5]?\d)\s+phút)?)"

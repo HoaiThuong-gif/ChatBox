@@ -171,6 +171,8 @@ def store_document(repo: ChatRepository, filename: str, content: bytes, document
                 stored = _stored_document(db, repo.require_document(db, document_id),
                                           "replaced" if old is not None else "created")
                 if vector_store:
+                    from app.services.document_analysis import reuse_sections
+                    reuse_sections(db, old["processing_key"], item["processing_key"], processed["chunks_json"])
                     rows = [dict(row) for row in db.execute(f"{CHUNKS} WHERE i.id=?", (stored["memory_id"],))]
                     if not rows or {input_hash(row) for row in rows} != set(vectors) or stored["review_reason"]:
                         raise RepositoryError("Replacement evidence changed during staging. Please retry.", 409)

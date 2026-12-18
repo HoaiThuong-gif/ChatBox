@@ -13,6 +13,7 @@ from app.repositories.semantic_cache_repository import TTL, sources_live
 from app.repositories.semantic_repository import TRUSTED, VALID_LINK
 from app.services.developer_debug import TTL_SECONDS, developer_enabled, redact
 from app.services.storage_service import extraction_warning
+from app.services.semantic_cache import POLICY
 
 
 def require_inspector(request: Request) -> None:
@@ -187,6 +188,29 @@ def vectors(workspace: Workspace, limit: Limit = 20, offset: Offset = 0) -> dict
                      limit, offset), model_version=version)
 
 
+@router.get("/cache-stats")
+def cache_stats(workspace: Workspace, limit: Limit = 20, offset: Offset = 0) -> dict:
+    with workspace.repository.connect() as db:
+        counts = {row[0]: row[1] for row in db.execute("""SELECT decision,count(*) FROM cache_lookups
+            WHERE created_at>=unixepoch()-? GROUP BY decision""", (TTL,))}
+        summary = dict(db.execute("""SELECT count(*) AS lookups,
+            count(saved_ms) AS estimated_hits, round(sum(saved_ms),2) AS estimated_saved_ms,
+            round(avg(lookup_ms),2) AS avg_lookup_ms, count(*) FILTER(WHERE reason='shadow_hit') AS shadow_hits
+            FROM cache_lookups WHERE created_at>=unixepoch()-?""", (TTL,)).fetchone())
+        rows = db.execute("""SELECT id,created_at,conversation_id,cache_id,decision,reason,lookup_ms,saved_ms,
+            CASE WHEN created_at>=unixepoch()-? THEN detail_json END AS detail FROM cache_lookups
+            WHERE created_at>=unixepoch()-? ORDER BY id DESC LIMIT ? OFFSET ?""",
+            (TTL_SECONDS, TTL, limit+1, offset)).fetchall()
+    total = summary["lookups"]
+    result = page(rows, limit, offset)
+    for item in result["items"]:
+        item["detail"] = json.loads(item["detail"] or "null")
+    summary.update(window_seconds=TTL, counts=counts,
+                   hit_rate=(total-counts.get("miss",0))/total if total else None,
+                   miss_rate=counts.get("miss",0)/total if total else None)
+    return dict(result, summary=summary)
+
+
 @router.get("/cache")
 def cache_entries(workspace: Workspace, kind: Literal["exact", "semantic", "legacy"] = "exact",
                   q: Search = "", limit: Limit = 20, offset: Offset = 0) -> dict:
@@ -210,6 +234,15 @@ def cache_entries(workspace: Workspace, kind: Literal["exact", "semantic", "lega
         items = []
         for row in rows:
             item = dict(row)
+            if kind != "legacy":
+                item.update(db.execute("""SELECT count(*) AS hit_count,max(created_at) AS last_hit_at
+                    FROM cache_lookups WHERE cache_id=? AND decision=? AND created_at>=unixepoch()-?""",
+                    (item["id"],kind,TTL)).fetchone())
+            if kind == "semantic":
+                profile = db.execute("SELECT intent_json,rag_ms FROM cache_profiles WHERE entry=?",
+                                     (item["id"],)).fetchone()
+                if profile:
+                    item.update(intent=json.loads(profile["intent_json"]),rag_ms=profile["rag_ms"])
             if item["question"] is not None:
                 item["question"] = redact(item["question"])
             deps = json.loads(item.pop("dependencies_json") or "null")
@@ -219,7 +252,7 @@ def cache_entries(workspace: Workspace, kind: Literal["exact", "semantic", "lega
                 live = sources_live(db, reply, require_chunks=kind == "semantic")
             except ValidationError:
                 reply, live = None, False
-            if not live or (expires is not None and expires < time()):
+            if not live or (expires is not None and expires < time()) or (deps and deps.get("policy") != POLICY):
                 validity = "invalid"
             elif deps is None or model is None or embedding is None or kind == "legacy":
                 validity = "unknown"

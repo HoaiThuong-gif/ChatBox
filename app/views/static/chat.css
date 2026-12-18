@@ -127,6 +127,14 @@ button:disabled, select:disabled { cursor: default; opacity: .65; }
 .attach { background: var(--rail); min-width: 2.4rem; line-height: 1.2; }
 select, .memory-search input { border: 1px solid var(--line); border-radius: .5rem; padding: .45rem; background: #fff; color: inherit; }
 .file-list { display: flex; flex-wrap: wrap; gap: .4rem; }
+#pending-files, #pinned-files { max-height: 16vh; overflow-y: auto; align-items: center; }
+#pinned-files .file-card { background: #edf5ff; }
+.answer-table { width: 100%; border-collapse: collapse; line-height: 1.5; }
+.answer-table th, .answer-table td { padding: .45rem; border: 1px solid #cbd6ea; text-align: left; overflow-wrap: anywhere; }
+.answer-table th { background: #edf5ff; }
+.answer-table :is(th, td):first-child { width: 3.5rem; text-align: center; }
+#document-library-status { white-space: pre-line; overflow-wrap: anywhere; }
+.analysis-progress { flex-basis: 100%; font-size: .86rem; line-height: 1.5; overflow-wrap: anywhere; }
 .file-list:not(:empty) { margin: .45rem 0; }
 .file-card { display: inline-flex; align-items: center; gap: .45rem; max-width: 100%; padding: .42rem .6rem; border: 1px solid #cbd6ea; border-radius: .65rem; background: #fff; }
 .file-type { color: var(--accent); font-size: .75rem; font-weight: 700; }

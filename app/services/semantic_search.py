@@ -77,9 +77,9 @@ class OllamaEmbedding:
                 return f"input-1:{name}:{item['digest']}"
         raise EmbeddingError(f"Chưa có mô hình embedding. Chạy ollama pull {self.model}.")
 
-    def embed(self, texts: list[str], *, timeout: int = 12) -> list[list[float]]:
+    def embed(self, texts: list[str], *, timeout: int = 60) -> list[list[float]]:
         result = self.request("/embed", {"model": self.model, "input": texts, "truncate": False,
-                                         "keep_alive": "90s"}, timeout=timeout)
+                                         "keep_alive": "10m"}, timeout=timeout)
         vectors = result.get("embeddings")
         if not isinstance(vectors, list) or len(vectors) != len(texts):
             raise EmbeddingError("Ollama trả embedding sai định dạng.")

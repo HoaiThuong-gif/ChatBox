@@ -11,23 +11,23 @@ from app.controllers.auth_controller import get_current_user
 
 from app.models.chat import (
     ChatRequest, ChatResponse, Conversation, ConversationDetail, ConversationQuestion, CreateConversation,
-    DocumentChatResponse, RenameConversation, SavedReply, SelectDocument, StoredDocument,
+    DocumentChatResponse, RenameConversation, SavedReply, SelectDocument, PinDocuments, StoredDocument,
 )
 from app.repositories.chat_repository import ChatRepository, RepositoryError
 from app.repositories.chroma_repository import VectorStoreError
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.rule_repository import RuleRepository
-from app.services.document_service import MAX_UPLOAD_BYTES, normalized_words
-from app.services.memory_service import MAX_FILES, document_answer, read_attachment, reprocess_memory, send_turn
+from app.services.document_service import MAX_UPLOAD_BYTES, normalized_words, search_terms
+from app.services.memory_service import MAX_FILES, answer_requirements, document_answer, read_attachment, reprocess_memory, send_turn
 from app.services.memory_snapshot import MemorySnapshots
 from app.services.ollama_service import OllamaError, OllamaService
 from app.services.storage_service import store_document
 from app.services.semantic_search import EmbeddingError, SemanticSearch
 from app.services.rules import AppliedRules, RuleInput, SYSTEM_RULES, one_turn
 from app.services.rule_enforcement import PARTIAL_NOTICE, RuleEnforcement, allows_rule_filtering
-from app.services.source_router import private_request
 from app.services.semantic_cache import SemanticCache
 from app.services.account_workspaces import AccountWorkspace
+from app.services.document_analysis import reports
 from app.services.developer_debug import evidence, observe_turn
 
 # Đường dẫn tính từ mã nguồn giúp FastAPI tìm View mà không phụ thuộc thư mục làm việc.
@@ -119,11 +119,34 @@ def delete_rule(rule_id: int, request: Request, repo: Repository, version: int |
     RuleRepository(repo).delete(rule_id, version)
 
 
-def read_upload(document: UploadFile) -> tuple[str, bytes]:
+MAX_BATCH_BYTES = 100 * 1024 * 1024
+
+
+def upload_name(document: UploadFile) -> str:
     filename = (document.filename or "").replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip()
     if not filename or len(filename) > 255 or any(ord(character) < 32 for character in filename):
         raise HTTPException(status_code=400, detail="Tên tài liệu không hợp lệ.")
-    # Giới hạn số byte đọc vào bộ nhớ, kể cả khi client không báo kích thước file.
+    return filename
+
+
+def validate_uploads(files: list[UploadFile], document_ids: list[int]) -> None:
+    if len(files) + len(document_ids) > MAX_FILES:
+        raise HTTPException(413, f"Mỗi tin nhắn đính kèm tối đa {MAX_FILES} tệp.")
+    total = 0
+    for file in files:
+        name = upload_name(file)
+        # Đo trên tệp tạm multipart trước khi lưu bất kỳ tài liệu nào.
+        size = file.file.seek(0, 2)
+        file.file.seek(0)
+        if size > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"{name} vượt quá giới hạn 5 MB.")
+        total += size
+        if total > MAX_BATCH_BYTES:
+            raise HTTPException(413, "Tổng dung lượng tải lên mỗi lần tối đa 100 MB.")
+
+
+def read_upload(document: UploadFile) -> tuple[str, bytes]:
+    filename = upload_name(document)
     content = document.file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Tài liệu vượt quá giới hạn 5 MB.")
@@ -142,7 +165,7 @@ def show_chat_page() -> HTMLResponse:
 
 @router.post("/api/chat", response_model=ChatResponse)
 @observe_turn(local_configuration)
-def create_chat_reply(chat_request: ChatRequest, repo: Repository, request: Request) -> ChatResponse:
+def create_chat_reply(chat_request: ChatRequest, repo: Repository, request: Request, semantic: Semantic) -> ChatResponse:
     # FastAPI chạy route đồng bộ trong luồng riêng vì urllib phải chờ Ollama trả lời.
     try:
         policy = AppliedRules(*RuleRepository(repo).snapshot(None))
@@ -156,19 +179,20 @@ def create_chat_reply(chat_request: ChatRequest, repo: Repository, request: Requ
         else:
             if parts:
                 question = "\n".join(parts)
-            origin = "system"
-            if policy.topics(ollama, question, "require_sources") or private_request(question):
-                answer = "Hãy mở hội thoại để tìm nguồn tài liệu cho câu hỏi này."
-            elif question:
-                answer = ollama.generate_reply(question, style=style or policy.style)
-                origin = "qwen"
+            if question:
+                statuses = []
+                def recall(text):
+                    rows, status = semantic.recall(text, search_terms(text), None)
+                    statuses.append(status)
+                    return rows
+                reply = answer_requirements(repo,question,[],ollama,recall,statuses,parts or None)
             else:
-                answer = "Bạn muốn hỏi nội dung gì trong lượt này?"
-            reply = guard.output(DocumentChatResponse(answer=answer, answer_origin=origin))
-            answer = f"{PARTIAL_NOTICE}\n\n{reply.answer}" if parts and reply.answer_origin == "qwen" else reply.answer
+                reply = DocumentChatResponse(answer="Bạn muốn hỏi nội dung gì trong lượt này?", answer_origin="system")
+            reply = guard.output(reply)
+            answer = f"{PARTIAL_NOTICE}\n\n{reply.answer}" if parts and reply.sources else reply.answer
             if policy.rules:
                 evidence("rule_final", revision=policy.revision, origin=reply.answer_origin,
-                         partial=bool(parts and reply.answer_origin == "qwen"))
+                         partial=bool(parts and reply.sources))
         with repo.connect() as db:
             RuleRepository.check_revision(db,policy.revision)
     except OllamaError as error:
@@ -256,6 +280,11 @@ def delete_conversation(conversation_id: int, repo: Repository) -> None:
     repo.delete_conversation(conversation_id)
 
 
+@router.put("/api/conversations/{conversation_id}/pins")
+def set_pins(conversation_id: int, payload: PinDocuments, repo: Repository) -> list[dict]:
+    return repo.set_pins(conversation_id, payload.document_ids)
+
+
 @router.put("/api/conversations/{conversation_id}/document", response_model=Conversation)
 def select_document(conversation_id: int, payload: SelectDocument, repo: Repository) -> dict:
     return repo.select_document(conversation_id, payload.document_id)
@@ -266,9 +295,8 @@ def select_document(conversation_id: int, payload: SelectDocument, repo: Reposit
 def create_message(conversation_id: int, payload: ConversationQuestion, request: Request, repo: Repository,
                    semantic: Semantic, cache: Cache) -> SavedReply:
     try:
-        selected = repo.get_chat_context(conversation_id)["document_id"]
-        return send_turn(repo,ollama,conversation_id,payload.question,"selected" if selected else "normal",[],
-                         [selected] if selected else [],semantic=semantic,cache=cache,
+        return send_turn(repo,ollama,conversation_id,payload.question,"auto",[],
+                         [],semantic=semantic,cache=cache,
                          local_configuration=local_configuration(request))
     except OllamaError as error:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
@@ -290,12 +318,11 @@ def create_turn(
 ) -> SavedReply:
     question = question.strip()
     files, document_ids = files or [], document_ids or []
-    if len(files) + len(document_ids) > MAX_FILES:
-        raise HTTPException(413, "Mỗi tin nhắn đính kèm tối đa 4 tệp, mỗi tệp tối đa 5 MB.")
+    validate_uploads(files, document_ids)
     if not question and not (files or document_ids):
         raise HTTPException(422, "Nhập câu hỏi hoặc đính kèm tệp.")
     try:
-        uploads = [read_upload(file) for file in files]
+        uploads = (read_upload(file) for file in files) if files else []
         reply = send_turn(repo, ollama, conversation_id, question or "Đọc tài liệu đính kèm.", mode, uploads,
                           document_ids, semantic=semantic,cache=cache,local_configuration=local_configuration(request),
                           file_only=not question)
@@ -384,6 +411,20 @@ def forget_memory(memory_id: int, repo: Repository, snapshots: Snapshots) -> Non
 def clear_memory(repo: Repository, snapshots: Snapshots) -> None:
     MemoryRepository(repo).forget()
     snapshots.wake.set()
+
+
+@router.get("/api/document-analysis")
+def analysis_progress(repo: Repository) -> list[dict]:
+    return reports(repo)
+
+
+@router.post("/api/document-analysis/{document_id}/retry")
+def retry_analysis(document_id: int, repo: Repository) -> dict:
+    with repo.connect(write=True) as db:
+        document = repo.require_document(db, document_id)
+        db.execute("""UPDATE document_analysis SET state='pending',error=NULL
+                      WHERE processing_key=? AND state='error'""", (document["processing_key"],))
+    return {"id": document_id}
 
 
 @router.get("/api/documents", response_model=list[StoredDocument])

@@ -134,6 +134,10 @@ class SelectDocument(BaseModel):
     document_id: int | None = Field(gt=0)
 
 
+class PinDocuments(BaseModel):
+    document_ids: list[Annotated[int, Field(gt=0)]] = Field(max_length=50)
+
+
 class Conversation(BaseModel):
     id: int
     title: str
@@ -158,6 +162,7 @@ class StoredMessage(BaseModel):
 
 class ConversationDetail(Conversation):
     messages: list[StoredMessage]
+    pins: list[MessageFile] = Field(default_factory=list)
 
 
 class ConversationQuestion(ChatRequest):

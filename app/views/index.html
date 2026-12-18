@@ -71,15 +71,17 @@
                     <p id="waiting" class="feedback" role="status"></p>
                     <p id="chat-error" class="feedback error" role="alert"></p>
                     <div class="composer">
+                        <small id="batch-info" aria-live="polite" hidden></small>
+                        <div id="pinned-files" class="file-list" aria-label="Tài liệu ghim trong hội thoại"></div>
                         <div id="pending-files" class="file-list"></div>
                         <textarea id="question" rows="2" maxlength="1500" placeholder="Nhập tin nhắn…" aria-label="Tin nhắn" disabled></textarea>
                         <div class="composer-actions">
-                            <button id="attach-file" class="icon-button attach" type="button" aria-label="Đính kèm tệp" title="Đính kèm tệp" disabled>＋</button>
+                            <button id="attach-file" class="icon-button attach" type="button" aria-label="Đính kèm tệp" title="Tối đa 50 tệp, 5 MB mỗi tệp, tổng 100 MB" disabled>＋</button>
                             <input id="document-file" type="file" accept=".md,.pdf,.doc,.docx" multiple hidden>
                             <label class="visually-hidden" for="answer-mode">Chế độ trả lời</label>
                             <select id="answer-mode" disabled>
-                                <option value="auto">Tự động</option>
-                                <option value="grounded">Chỉ dùng tài liệu</option>
+                                <option value="auto">Ưu tiên tài liệu</option>
+                                <option value="grounded">Chỉ trích dẫn gốc</option>
                             </select>
                             <button id="send-button" class="primary send" type="submit" disabled>Gửi</button>
                         </div>
@@ -141,6 +143,7 @@
                                 <option value="vectors">Vector Chroma</option>
                                 <option value="cache:exact">Exact Cache</option>
                                 <option value="cache:semantic">Semantic Cache</option>
+                                <option value="cache-stats">Thống kê và quyết định cache</option>
                                 <option value="cache:legacy">Legacy document cache</option>
                                 <option value="turns">Debug lượt trả lời</option>
                             </select>
@@ -168,7 +171,7 @@
                 <section class="memory-detail" aria-label="Quản lý tài liệu">
                     <h3>Tài liệu</h3>
                     <form id="document-library-form" class="actions">
-                        <label>Thêm tài liệu <input id="library-file" type="file" accept=".md,.pdf,.doc,.docx" required></label>
+                        <label>Thêm tài liệu (tối đa 50 tệp, 5 MB/tệp, tổng 100 MB) <input id="library-file" type="file" accept=".md,.pdf,.doc,.docx" multiple required></label>
                         <button type="submit" class="quiet">Tải lên</button>
                     </form>
                     <p id="document-library-status" role="status"></p>

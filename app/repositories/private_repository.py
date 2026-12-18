@@ -3,13 +3,15 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from app.repositories.chat_repository import ChatRepository
+from app.repositories.chat_repository import ANALYSIS_SCHEMA, ChatRepository
 
 
 SCHEMA = Path(__file__).with_name("private_schema.sql").read_text(encoding="utf-8")
 INSPECTOR_SCHEMA = Path(__file__).with_name("inspector_schema.sql").read_text(encoding="utf-8")
+EXTRA_SCHEMA = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+                         for name in ("cache_schema.sql", "conversation_schema.sql"))
 OBJECTS = frozenset(re.findall(r'^CREATE (?:VIRTUAL )?(?:TABLE|INDEX|TRIGGER) (?:IF NOT EXISTS )?"?([a-z_]+)',
-                              SCHEMA + "\n" + INSPECTOR_SCHEMA, re.M)) | {"memory_index_docsize"}
+                              SCHEMA + "\n" + INSPECTOR_SCHEMA + "\n" + EXTRA_SCHEMA, re.M)) | {"memory_index_docsize", "document_analysis"}
 SQL_TOKEN = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|:[a-zA-Z_]\w*|[a-zA-Z_]\w*")
 RESOURCE_TABLES = ("documents", "conversations", "messages", "memory_items", "memory_chunks", "dynamic_rules")
 ID_SPAN = 1 << 32
@@ -84,6 +86,8 @@ class PrivateRepository(ChatRepository):
             if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (marker,)).fetchone():
                 self._migrate_document_lifecycle(db)
                 self._migrate_inspector(db)
+                db.execute(PrivateSQL(db, self.prefix).compile(ANALYSIS_SCHEMA))
+                self._extra_schema(db)
                 return
             private = PrivateSQL(db, self.prefix)
             # sqlite3.executescript implicitly commits, so provision inside the
@@ -107,6 +111,18 @@ class PrivateRepository(ChatRepository):
                     WHEN new.id <= {lower} OR new.id >= {upper}
                     BEGIN SELECT RAISE(ABORT,'Account resource ID exhausted'); END""")
             self._migrate_inspector(db)
+            db.execute(private.compile(ANALYSIS_SCHEMA))
+            self._extra_schema(db)
+
+    def _extra_schema(self, db) -> None:
+        statement = ""
+        for line in PrivateSQL(db, self.prefix).compile(EXTRA_SCHEMA).splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise ValueError("Incomplete workspace schema")
 
     def _migrate_inspector(self, db) -> None:
         table = self.prefix + "developer_turns"
