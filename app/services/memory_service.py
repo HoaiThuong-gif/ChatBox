@@ -33,6 +33,8 @@ from app.services.source_relevance import relevance_for
 from app.services.rules import STYLES, AppliedRules, chat_command, one_turn
 from app.services.rule_enforcement import PARTIAL_NOTICE, RuleEnforcement, allows_rule_filtering
 from app.services.semantic_cache import POLICY, SemanticCache, cacheable, partition
+from app.services import table_session
+from app.services.query_plan import detect
 from app.services.table_answers import table_answer, table_request, markdown
 from app.services.turn_intent import Request, classify, missing, previous_evidence, render
 from app.services.answer_depth import LIMITS, resolve_depth, select_depth
@@ -440,8 +442,10 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
     trusted = [item for item in attachments if not item["review_reason"]]
     repo = memory.chat
     original, style_override = one_turn(question)
-    request = classify(original)
+    plan = detect(original)
     for _ in range(2):
+        request = classify(original)
+        next_table = None
         reply = None
         with memory_lock:
             if attachments:
@@ -457,11 +461,19 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
         prior_mode = repo.latest_question_mode(conversation_id)
         scope = {"documents":[[item["document_id"], item["revision"]] for item in attachments],
                  "pins":pinned_ids or []}
+        session, table_version = table_session.load_session(repo, conversation_id, scope, revision, rules.revision)
+        editing = bool(session and plan.command)
+        computing = bool((plan.compute and len(plan.years) == 2) or
+                         ("sources" in plan.operations and "table" in plan.operations and plan.years))
+        if editing:
+            request = Request("TRANSFORM" if plan.command not in {"add", "compare"} else "FOLLOW_UP", "ask")
         if (request.action == "table" and any(c.table_row for doc in trusted for c in doc["chunks"])
                 and (not previous or json.loads(previous["scope_json"] or "[]") != scope)):
             # An initial table command with a file refers to that file, not an unrelated prior turn.
             request, previous = Request(), None
-        state = dict(kind=request.kind, action=request.action, scope=scope,
+        event("query_plan", operations=plan.operations, command=plan.command, editing=editing, years=plan.years)
+        state = dict(kind=request.kind, action=plan.command if editing else request.action,
+                     table_version=table_version, scope=scope,
                      reference_id=previous["id"] if previous else None)
         event("conversation_intent", **state, requested_mode=mode)
         if debug_enabled():
@@ -476,6 +488,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             event("rule_decision", decision="block_topic_before_context")
             intent = None
             reply = guard.refusal(input_denial)
+        elif not editing and plan.command in {"remove", "restore", "undo", "sort"} and not computing:
+            intent = None
+            reply = missing("Chưa có bảng hợp lệ trong phạm vi này. Hãy chọn tài liệu và lập lại bảng.", clarify=True)
         elif not original:
             intent = None
             message = "Bạn muốn hỏi nội dung gì trong lượt này?"
@@ -499,7 +514,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     reusable = None
                 event("conversation_reference", question=original, reusable=bool(reusable))
         else:
-            direct = table_request(original) or (attachments and full_request(original))
+            direct = editing or computing or table_request(original) or (attachments and full_request(original))
             intent = None if direct else interpret(repo, ollama, conversation_id, original, revision)
             if intent is not None:
                 event("context_result", question=intent.question, parts=intent.requirements,
@@ -524,7 +539,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                  status="resolved" if intent and effective != original else
                  "unchanged" if intent else "split" if safe_parts else "not_run")
         restricted = rules.topics(ollama, effective, "require_sources", stage="context", payload="source_requirement")
-        parts = safe_parts or ([effective] if attachments and full_request(effective) else []) or (intent.requirements if intent else []) or (
+        parts = safe_parts or ([effective] if editing or computing or (attachments and full_request(effective)) else []) or (intent.requirements if intent else []) or (
             evidence_questions(effective)
         )
         context_denial = guard.denied(effective, "context", "resolved_question") if effective != question else input_denial
@@ -574,11 +589,20 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 "presentation":3,"depth":depth,
                 "retrieval":answer_cache_key("", "", 0),
                 "attachments":[(item["document_id"],item["revision"],item["filename"]) for item in attachments]}
-        if table_request(original):
-            deps["output_format"] = "table"
+        document_revisions = scope["documents"]
+        if not attachments:
+            with repo.connect() as db:
+                document_revisions = [list(row) for row in db.execute("""SELECT d.id,d.revision FROM documents d
+                    JOIN memory_items i USING(processing_key) ORDER BY d.id""")]
+        deps.update(output_format="table" if "table" in plan.operations else "text",
+                    detail_level="detailed" if "detail" in plan.operations else depth,
+                    operations=list(plan.operations), include_sources="sources" in plan.operations,
+                    document_revisions=document_revisions,
+                    context_signature=table_session.signature(session) if editing else "")
         cache_partition = partition(deps)
         exact_key = answer_cache_key(effective, json.dumps([cache_partition,parts], ensure_ascii=False), revision)
-        can_exact = bool(request.kind == "NEW_QUESTION" and not partial_policy and generator and embedding_model and search and "clarify" not in routes)
+        can_exact = bool(not editing and request.kind == "NEW_QUESTION" and not partial_policy
+                         and generator and embedding_model and search and "clarify" not in routes)
         can_semantic = bool(can_exact and cache and search["mode"]=="hybrid" and len(parts)==1 and
                             effective==original==question and not attachments and prior_mode!="normal")
         semantic_deps = dict(deps, shareable=bool(can_semantic and not rules.rules and not style_override))
@@ -605,6 +629,10 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             reply, vector = cache.lookup(effective,semantic_deps,embedding_model,cache_trace)
             if vector:
                 query_vectors[vector[0],effective] = vector[1]
+            if reply is not None and "table" in plan.operations and not any(
+                    b["type"] == "table" for b in reply.blocks):
+                event("semantic_cache_rejected", reason="output_format_mismatch")
+                reply = None
             if reply is not None:
                 cache_kind = "semantic"
         lookup_ms = (perf_counter() - lookup_start) * 1000
@@ -642,7 +670,15 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     evidence("keyword", count=len(rows), candidates=trace_candidates(rows, "keyword_rank"))
                 return rows
 
-            reply = answer_requirements(repo,effective,trusted,ollama,recall,statuses,parts,routes=routes,depth=depth)
+            if (editing or computing) and not partial_policy and (trusted or not attachments):
+                reply, next_table = table_session.execute(
+                    repo, session if editing else {}, scope, revision, rules.revision, trusted, recall,
+                    original, plan, lambda sources: identify_sources(repo, sources, trusted), ollama,
+                    mode == "grounded")
+                if next_table and not editing:
+                    reply.table_data = next_table["active_table"]
+            if reply is None:
+                reply = answer_requirements(repo,effective,trusted,ollama,recall,statuses,parts,routes=routes,depth=depth)
             if reusable and not partial_policy and request.action == "expand" and not reply.sources:
                 reply = reusable
             apply_search_status(reply,statuses)
@@ -691,6 +727,12 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
         if reply.blocks and markdown(reply.blocks) != reply.answer:
             # Never expose pre-filter content after output rules or warning changes.
             reply.blocks = []
+        if not (guard.withheld or partial_policy or warnings) and reply.sources and reply.blocks:
+            if not next_table and reply.table_data:
+                next_table = table_session.pack({}, reply.table_data, scope, revision, rules.revision, "compare")
+            state["table_session"] = next_table or table_session.seed(reply, scope, revision, rules.revision)
+        else:
+            reply.table_data = None
         if guard.withheld or partial_policy or reply.answer_origin == "system":
             event("rule_decision", decision="block_topic_after_answer")
             evidence("rule_cache_write", status="skipped", reason="output_withheld",
@@ -767,7 +809,7 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
         pinned = [item["document_id"] for item in pins]
         if not pinned and context["document_id"]:
             pinned = [context["document_id"]]
-        if not uploads and not document_ids and classify(question).kind != "NEW_QUESTION":
+        if not uploads and not document_ids and (classify(question).kind != "NEW_QUESTION" or detect(question).command):
             prior = repo.last_turn(conversation_id)
             if prior and prior["scope_json"]:
                 previous_scope = json.loads(prior["scope_json"])

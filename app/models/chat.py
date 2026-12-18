@@ -80,6 +80,7 @@ class VerifiedFactGroup(BaseModel):
 
 
 class DocumentChatResponse(ChatResponse):
+    table_data: dict | None = None
     blocks: list[dict] = Field(default_factory=list)
     sources: list[DocumentSource] = Field(default_factory=list)
     search_status: Literal["keyword", "partial", "hybrid"] | None = None

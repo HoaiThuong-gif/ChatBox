@@ -68,7 +68,7 @@ def evidence_questions(question: str) -> list[str]:
     parts = []
     start = 0
     for boundary in boundaries:
-        if part := question[start:boundary.start()].strip():
+        if (part := question[start:boundary.start()].strip()) and folded(part):
             parts.extend(coordinated_requests(part))
         start = boundary.end()
     if part := question[start:].strip():
@@ -293,6 +293,12 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     if len(parts) > 1:
         event("context_analysis", normalized_question=normalized, followup=False, multi=True,
               structural_parts=len(parts))
+        if len(parts) <= 6 and any(re.match(r"^(?:con|the con|vay con|the)\b", folded(p)) for p in parts[1:]):
+            from app.services.query_plan import rewrite_fragments
+            rewritten = rewrite_fragments(ollama, parts)
+            if not rewritten:
+                return QuestionIntent(clarification="Bạn có thể nêu rõ đối tượng và thời gian cho từng vế không?")
+            return QuestionIntent(question=question, requirements=rewritten)
         event("context_guard", decision="explicit_requirements", parts=parts)
         return QuestionIntent(question=question, requirements=parts)
     followup = bool(FOLLOW_UP.search(text) or re.search(r"\b(?:it|they)\b", question, re.I)
@@ -348,6 +354,13 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
             return QuestionIntent(clarification=UNKNOWN)
         return QuestionIntent(question=question)
 
+    if multi:
+        from app.services.query_plan import rewrite_fragments
+        clauses = re.split(r"\s+(?:đồng thời|ngoài ra|cũng như|kèm theo|và|and|also)\s+", normalized, flags=re.I)
+        if 2 <= len(clauses) <= 6:
+            if rewritten := rewrite_fragments(ollama, clauses):
+                return QuestionIntent(question=question, requirements=rewritten)
+        return fallback("requirements_validation_failed")
     try:
         result = ollama.interpret_question(question, history)
     except OllamaError:
@@ -372,16 +385,4 @@ def interpret(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
         return fallback("rewrite_scope_lost")
     if any(match[0] not in rewritten for match in EXPLICIT_CONDITION.finditer(text)):
         return fallback("rewrite_condition_lost")
-    if multi:
-        requirements = [part.strip() for part in result.requirements if part.strip()]
-        combined = " ".join(requirements)
-        glue = {"va", "and", "la", "gi", "bao", "nhieu", "cua", "cho", "biet", "kem", "theo",
-                "dong", "thoi", "ngoai", "ra", "cung", "nhu", "also", "as", "well"}
-        original_terms = set(text.split()) - glue
-        proposed_terms = set(folded(combined).split()) - glue
-        if (len(set(requirements)) < 2 or preserved_atoms(combined) != preserved_atoms(question)
-                or proposed_terms != original_terms or NEGATIVE.search(text)):
-            return fallback("requirements_validation_failed")
-        event("context_guard", decision="accepted_requirements", parts=requirements)
-        return QuestionIntent(question=question, requirements=requirements)
     return QuestionIntent(question=result.question)

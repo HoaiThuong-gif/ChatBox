@@ -322,6 +322,16 @@ class MemoryRepository:
                  json.dumps([item.model_dump() for item in read_documents or []], ensure_ascii=False)),
             ).lastrowid
             self.chat.save_evidence(db, message_id, reply)
+            if turn_context and "table_version" in turn_context and not operational:
+                current = db.execute("SELECT message_id FROM conversation_tables WHERE conversation_id=?",
+                                     (conversation_id,)).fetchone()
+                if (current[0] if current else None) != turn_context["table_version"]:
+                    raise RepositoryError("Bảng đã thay đổi. Hãy gửi lại yêu cầu.", 409)
+                if session := turn_context.get("table_session"):
+                    db.execute("INSERT OR REPLACE INTO conversation_tables VALUES (?,?,?)",
+                               (conversation_id, message_id, json.dumps(session, ensure_ascii=False)))
+                elif not reply.clarification:
+                    db.execute("DELETE FROM conversation_tables WHERE conversation_id=?", (conversation_id,))
             if turn_context and not operational:
                 db.execute("""INSERT INTO turn_context(message_id,user_message_id,intent_kind,action,
                     reference_id,scope_json,rule_revision) VALUES(?,?,?,?,?,?,?)""",
