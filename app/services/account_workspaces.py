@@ -4,6 +4,7 @@ from threading import Lock, Thread
 
 from app.repositories.chroma_repository import ChromaRepository
 from app.repositories.private_repository import PrivateRepository
+from app.services.table_migration import start_migration
 from app.services.memory_snapshot import MemorySnapshots
 from app.services.document_analysis import DocumentWorker
 from app.services.semantic_cache import CacheVectors, SemanticCache
@@ -38,7 +39,8 @@ class AccountWorkspaces:
                 cache = SemanticCache(semantic, vectors=self.cache_vectors.for_owner(user_id))
                 snapshots = MemorySnapshots(repository)
                 analysis = DocumentWorker(repository)
-                workers = (*semantic.start(), cache.start(), snapshots.start(), analysis.start())
+                workers = (*semantic.start(), cache.start(), snapshots.start(), analysis.start(),
+                           start_migration(repository, semantic.stop))
                 self.accounts[user_id] = AccountWorkspace(repository, semantic, snapshots, cache, analysis, workers)
             return self.accounts[user_id]
 

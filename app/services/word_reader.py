@@ -12,6 +12,8 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from lxml.etree import XMLSyntaxError
 
+from app.services.document_chunks import pipe_row
+
 OLE_SIGNATURE = bytes.fromhex("D0 CF 11 E0 A1 B1 1A E1")
 MAX_EXPANDED_DOCX_BYTES = 25 * 1024 * 1024
 MAX_CONVERTED_BYTES = 5 * 1024 * 1024
@@ -48,7 +50,7 @@ def word_body(container, numbering, counters: dict) -> str:
                     cells.append("" if cell._tc in seen else word_body(cell, numbering, counters))
                     seen.add(cell._tc)
                 cells.extend([""] * row.grid_cols_after)
-                rows.append(" | ".join(cells))
+                rows.append(pipe_row(cells))
             blocks.append("\n".join(rows))
         else:
             style = item.style

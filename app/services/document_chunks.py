@@ -23,7 +23,40 @@ class DocumentChunk:
     page: int | None = None
     context: str = ""
     page_end: int | None = None
+    table_row: dict | None = field(default=None, compare=False, kw_only=True)
     origins: tuple[tuple[int, str, str], ...] = field(default=(), compare=False)
+
+
+def pipe_row(cells):
+    # Delimit empty edge cells explicitly so whitespace normalization cannot drop them.
+    values = [(cell or "").replace("\n", " ").replace("|", r"\|").strip() for cell in cells]
+    text = " | ".join(values)
+    return f"| {text} |" if values and (not values[0] or not values[-1]) else text
+
+
+def table_cells(line):
+    line = line.strip().removeprefix("|")
+    if line.endswith("|") and not line.endswith(r"\|"):
+        line = line[:-1]
+    return [part.strip().replace(r"\|", "|") for part in re.split(r"(?<!\\)\|", line)]
+
+
+def table_rows(lines, markdown):
+    if len(lines) < 2:
+        return
+    rule = MARKDOWN_RULE.fullmatch(lines[1][0])
+    if markdown and not rule:
+        return
+    headers = table_cells(lines[0][0])
+    rows = [table_cells(line) for line, _ in lines[2 if rule else 1:]]
+    if (len(headers) < 2 or not all(headers) or len(set(headers)) != len(headers)
+            or not rows or any(len(row) != len(headers) for row in rows)
+            or (rule and len(table_cells(lines[1][0])) != len(headers))):
+        return
+    # Bound expansion when a long header would be repeated thousands of times.
+    if len(lines[0][0]) * len(rows) > 2_000_000:
+        return
+    return headers, rows
 
 
 def heading_level(line: str) -> tuple[int, str] | None:
@@ -95,7 +128,9 @@ def split_document(pages: list[str], reports: list[dict] | None = None,
     code: list[tuple[str, int | None]] = []
     fence = ""
 
-    def append(text, source_lines):
+    table_number = 0
+
+    def append(text, source_lines, table_row=None):
         positions = [page for _, page in source_lines if page is not None]
         start, end = (min(positions), max(positions)) if positions else (None, None)
         origins = tuple((i, reports[i - 1]["method"], reports[i - 1]["status"])
@@ -103,11 +138,20 @@ def split_document(pages: list[str], reports: list[dict] | None = None,
         context = [title for _, title in headings]
         if list_intro:
             context.append(list_intro)
-        chunks.append(DocumentChunk(text, start, " › ".join(context), end, origins))
+        if table_row:
+            fields = [f"{key}: {value}" for key, value in zip(table_row["columns"], table_row["cells"])]
+            context.append(f"Bảng {table_row['number']}, dòng {table_row['row']}: " + "; ".join(fields))
+        chunks.append(DocumentChunk(text, start, " › ".join(context), end, origins, table_row=table_row))
 
     def flush():
-        nonlocal heading_only, list_intro
-        if is_table and pending:
+        nonlocal heading_only, list_intro, table_number
+        if is_table and (parsed := table_rows(pending, markdown)):
+            table_number += 1
+            headers, rows = parsed
+            for index, (cells, line) in enumerate(zip(rows, pending[-len(rows):]), 1):
+                append(pending[0][0] + "\n" + line[0], [pending[0], line],
+                       dict(number=table_number, row=index, columns=headers, cells=cells))
+        elif is_table and pending:
             for group in split_table(pending):
                 append("\n".join(row for row, _ in group), group)
         elif pending:
@@ -175,7 +219,7 @@ def split_document(pages: list[str], reports: list[dict] | None = None,
                 line = BULLET.sub("", line, count=1)
                 pending.append((line, page))
                 continue
-            table_row = " | " in line or line.startswith("|") and line.count("|") >= 2
+            table_row = "|" in line if markdown else " | " in raw
             heading = heading_level(line) if not table_row else None
             if heading:
                 flush()

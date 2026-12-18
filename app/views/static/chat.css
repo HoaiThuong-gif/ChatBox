@@ -129,10 +129,19 @@ select, .memory-search input { border: 1px solid var(--line); border-radius: .5r
 .file-list { display: flex; flex-wrap: wrap; gap: .4rem; }
 #pending-files, #pinned-files { max-height: 16vh; overflow-y: auto; align-items: center; }
 #pinned-files .file-card { background: #edf5ff; }
+.answer-grid { margin: .65rem 0 1rem; min-width: 0; }
+.answer-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: .65rem; }
+.table-copy { display: block; margin: 0 0 .4rem auto; font-size: .84rem; color: var(--accent); background: var(--rail); border: 0; border-radius: .4rem; padding: .35rem .65rem; }
 .answer-table { width: 100%; border-collapse: collapse; line-height: 1.5; }
-.answer-table th, .answer-table td { padding: .45rem; border: 1px solid #cbd6ea; text-align: left; overflow-wrap: anywhere; }
-.answer-table th { background: #edf5ff; }
-.answer-table :is(th, td):first-child { width: 3.5rem; text-align: center; }
+.answer-table :is(th, td) { min-width: 6rem; padding: .6rem .85rem; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.answer-table th { background: var(--accent-light); font-weight: 600; }
+.answer-table tbody tr:last-child td { border-bottom: 0; }
+.answer-table tbody tr:hover { background: var(--rail); }
+.answer-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.answer-table td.numeric { white-space: nowrap; }
+@media (prefers-color-scheme: dark) {
+    .answer-grid { --line: #415068; --rail: #273447; --accent-light: #283852; --accent: #bfd2ff; background: #192334; color: #f5f7fa; border-radius: .65rem; }
+}
 #document-library-status { white-space: pre-line; overflow-wrap: anywhere; }
 .analysis-progress { flex-basis: 100%; font-size: .86rem; line-height: 1.5; overflow-wrap: anywhere; }
 .file-list:not(:empty) { margin: .45rem 0; }

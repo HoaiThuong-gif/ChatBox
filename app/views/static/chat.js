@@ -75,6 +75,82 @@ function renderReadDocument(document) {
     return details;
 }
 
+// Parse only pipe tables in older replies. All other input stays literal text.
+function markdownBlocks(content) {
+    const blocks = [], lines = content.split(/\r?\n/);
+    const cells = line => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
+        .map(value => value.trim().replace(/\\\|/g, "|"));
+    let text = [], fenced = false;
+    function flush() {
+        if (text.length) blocks.push({type: "text", content: text.join("\n")});
+        text = [];
+    }
+    for (let i = 0; i < lines.length; i++) {
+        if (/^\s*(?:~~~|\x60\x60\x60)/.test(lines[i])) fenced = !fenced;
+        if (!fenced && lines[i].includes("|") && lines[i+1]?.includes("|")) {
+            const columns = cells(lines[i]), rule = cells(lines[i+1]);
+            if (columns.length > 1 && columns.length === rule.length && rule.every(x => /^:?-{3,}:?$/.test(x))) {
+                const rows = [];
+                while (lines[i+2]?.includes("|")) {
+                    const row = cells(lines[i+2]);
+                    if (row.length !== columns.length) break;
+                    rows.push(row);
+                    i++;
+                }
+                if (rows.length) {
+                    flush();
+                    blocks.push({type: "table", columns, rows});
+                    i++;
+                    continue;
+                }
+            }
+        }
+        text.push(lines[i]);
+    }
+    flush();
+    return blocks;
+}
+
+function answerTable({columns, rows}) {
+    const wrap = element("section", "", "answer-grid");
+    const scroll = element("div", "", "answer-scroll");
+    scroll.tabIndex = 0;
+    const table = element("table", "", "answer-table");
+    const numeric = columns.map((_, i) => rows.every(row => /^(?:[+-]?\d|—$)/.test(row[i])));
+    const head = table.createTHead(), body = table.createTBody();
+    for (const [index, values] of [columns, ...rows].entries()) {
+        const row = (index ? body : head).insertRow();
+        values.forEach((value, i) => {
+            const cell = document.createElement(index ? "td" : "th");
+            cell.textContent = value;
+            if (!index) cell.scope = "col";
+            if (numeric[i]) cell.className = "numeric";
+            row.append(cell);
+        });
+    }
+    const copy = element("button", "Sao chép bảng", "table-copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+        const safe = value => String(value).replace(/[\t\r\n]/g, " ").replace(/^\s*[=+@-]/, "'$&");
+        const tsv = [columns, ...rows].map(row => row.map(safe).join("\t")).join("\n");
+        try {
+            await navigator.clipboard.writeText(tsv);
+            copy.textContent = "Đã sao chép";
+        } catch {
+            const range = document.createRange();
+            range.selectNodeContents(table);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            copy.textContent = "Nhấn Ctrl+C để sao chép";
+        }
+        setTimeout(() => { copy.textContent = "Sao chép bảng"; }, 2500);
+    });
+    scroll.append(table);
+    wrap.append(copy, scroll);
+    return wrap;
+}
+
 function appendMessage(role, content, sources = [], files = [], cached = false, readDocuments = [], status = {}) {
     const message = element("article", "", `message message--${role}`);
     message.append(element("h3", role === "user" ? "Bạn" : "AI"));
@@ -84,15 +160,12 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
         message.append(cards);
     }
     if (status.clarification) message.append(element("p", "Cần làm rõ câu hỏi", "cache-note"));
-    if (role === "assistant" && content?.startsWith("STT | Nội dung theo tài liệu\n--- | ---\n")) {
-        const table = element("table", "", "answer-table");
-        content.split("\n").forEach((line, index) => {
-            if (index === 1) return;
-            const row = table.insertRow();
-            const [number, ...text] = line.split(" | ");
-            for (const cell of [number, text.join(" | ")]) row.append(element(index ? "td" : "th", cell));
-        });
-        message.append(table);
+    if (role === "assistant") {
+        const blocks = status.blocks?.length ? status.blocks : markdownBlocks(content || "");
+        for (const block of blocks) {
+            if (block.type === "table") message.append(answerTable(block));
+            else if (block.content) message.append(element("p", block.content));
+        }
     } else if (content) message.append(element("p", content));
     if (status.interpreted_question) {
         const context = element("details", "", "source");
@@ -141,7 +214,8 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
         const page = source.page ? ` · ${pageLabel(source)}` : "";
         const origin = source.memory_id ? "Memory" : "Nguồn";
         const revision = source.document_revision ? ` · Bản ${source.document_revision}` : "";
-        details.append(element("summary", `[${index+1}] ${origin} · ${source.filename}${page}${revision}`),
+        const position = source.table_number ? ` · Bảng ${source.table_number}, dòng ${source.row_number}` : "";
+        details.append(element("summary", `[${index+1}] ${origin} · ${source.filename}${page}${position}${revision}`),
             element("p", source.quote || source.excerpt));
         sourcePanel.append(details);
     }

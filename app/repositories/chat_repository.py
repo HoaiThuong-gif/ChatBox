@@ -104,6 +104,9 @@ class ChatRepository:
             if db.execute("PRAGMA user_version").fetchone()[0] < 10:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_PATH.with_name("phase4_migration.sql").read_text(encoding="utf-8"))
             db.execute(ANALYSIS_SCHEMA)
+            for statement in SCHEMA_PATH.with_name("table_schema.sql").read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    db.execute(statement)
             stored = {row[0] for row in db.execute("SELECT storage_name FROM documents")}
             # Thu hồi file chưa kịp gắn vào DB nếu tiến trình dừng giữa một lần ghi.
             for path in self.uploads.iterdir():
@@ -158,10 +161,11 @@ class ChatRepository:
                 item = dict(attachment)
                 attachments.setdefault(item.pop("message_id"), []).append(item)
             rows = db.execute(
-                """SELECT m.id, m.role, m.content, m.sources_json, m.read_documents_json, m.created_at,
+                """SELECT m.id, m.role, m.content, b.blocks_json, m.sources_json, m.read_documents_json, m.created_at,
                           e.assessment_json, c.intent AS interpreted_question, c.clarification,
                           delivery.answer_origin, delivery.cache_kind
-                   FROM messages m LEFT JOIN message_evidence e ON e.message_id = m.id
+                   FROM messages m LEFT JOIN message_blocks b ON b.message_id=m.id
+                   LEFT JOIN message_evidence e ON e.message_id = m.id
                    LEFT JOIN message_context c ON c.message_id = m.id AND m.role = 'assistant'
                    LEFT JOIN message_delivery delivery ON delivery.message_id=m.id AND m.role='assistant'
                    WHERE m.conversation_id = ? ORDER BY m.id""",
@@ -170,6 +174,7 @@ class ChatRepository:
             messages = []
             for row in rows:
                 message = dict(row)
+                message["blocks"] = json.loads(message.pop("blocks_json") or "[]")
                 message["sources"] = json.loads(message.pop("sources_json"))
                 message["read_documents"] = json.loads(message.pop("read_documents_json"))
                 message["evidence"] = json.loads(message.pop("assessment_json") or "null")
@@ -311,6 +316,8 @@ class ChatRepository:
 
     @staticmethod
     def save_evidence(db, message_id: int, reply: DocumentChatResponse) -> None:
+        if reply.blocks:
+            db.execute("INSERT INTO message_blocks VALUES (?, ?)", (message_id, json.dumps(reply.blocks, ensure_ascii=False)))
         if reply.evidence:
             db.execute("INSERT INTO message_evidence VALUES (?, ?)", (message_id, reply.evidence.model_dump_json()))
         if reply.answer_origin or reply.cache_kind:
@@ -363,12 +370,27 @@ class ChatRepository:
             db.execute("DELETE FROM document_analysis WHERE processing_key=?", (processed["processing_key"],))
         conflict = """DO UPDATE SET extracted_text = excluded.extracted_text, chunks_json = excluded.chunks_json,
             pages_json = excluded.pages_json, report_json = excluded.report_json, review_reason = NULL""" if refresh else "DO NOTHING"
-        db.execute(
+        saved = db.execute(
             f"""INSERT INTO document_texts
                     (processing_key, content_sha256, extracted_text, chunks_json, pages_json, report_json)
                 VALUES (:processing_key, :content_sha256, :extracted_text, :chunks_json, :pages_json, :report_json)
                 ON CONFLICT(processing_key) {conflict}""", processed,
         )
+
+        if saved.rowcount:
+            key = processed["processing_key"]
+            if refresh:
+                db.execute("DELETE FROM document_tables WHERE processing_key=?", (key,))
+            tables = {}
+            for pos, chunk in enumerate(json.loads(processed["chunks_json"])):
+                if row := chunk.get("table_row"):
+                    table = tables.setdefault(row["number"], (chunk["page"], row["columns"], [], pos))
+                    table[2].append(row["cells"])
+            db.executemany("INSERT INTO document_tables VALUES (?,?,?,?,?,?)", [
+                (key, number, page, json.dumps(headers, ensure_ascii=False),
+                 json.dumps(rows, ensure_ascii=False), pos)
+                for number, (page, headers, rows, pos) in tables.items()
+            ])
 
     def delete_document(self, document_id: int) -> None:
         with self.connect(write=True) as db:

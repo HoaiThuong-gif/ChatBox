@@ -21,6 +21,9 @@ class ChatResponse(BaseModel):
 
 
 class DocumentSource(BaseModel):
+    table_number: int | None = None
+    row_number: int | None = None
+    column_indices: list[int] | None = None
     filename: str
     excerpt: str
     page: int | None = None
@@ -77,6 +80,7 @@ class VerifiedFactGroup(BaseModel):
 
 
 class DocumentChatResponse(ChatResponse):
+    blocks: list[dict] = Field(default_factory=list)
     sources: list[DocumentSource] = Field(default_factory=list)
     search_status: Literal["keyword", "partial", "hybrid"] | None = None
     search_notice: str | None = None
@@ -146,6 +150,7 @@ class Conversation(BaseModel):
 
 
 class StoredMessage(BaseModel):
+    blocks: list[dict] = Field(default_factory=list)
     id: int
     role: Literal["user", "assistant"]
     content: str

@@ -9,6 +9,7 @@ import pymupdf
 from pdfminer.pdfexceptions import PDFException
 from pdfplumber.utils.exceptions import PdfminerException
 
+from app.services.document_chunks import pipe_row
 from app.services.pdf_ocr import needs_ocr, ocr_candidates
 
 SCALED_VALUE = re.compile(r"\b\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\b")
@@ -91,7 +92,7 @@ def plumber_text(page) -> tuple[str, int]:
         parts.append((line["top"], prefix + line["text"]))
         previous = line
     for table in tables:
-        rows = [" | ".join((cell or "").replace("\n", " ") for cell in row) for row in table.extract()]
+        rows = [pipe_row(row) for row in table.extract()]
         parts.append((table.bbox[1], "\n\n" + "\n".join(rows) + "\n\n"))
     return "\n".join(text for _, text in sorted(parts)), len(tables)
 

@@ -9,7 +9,7 @@ from app.repositories.chat_repository import ANALYSIS_SCHEMA, ChatRepository
 SCHEMA = Path(__file__).with_name("private_schema.sql").read_text(encoding="utf-8")
 INSPECTOR_SCHEMA = Path(__file__).with_name("inspector_schema.sql").read_text(encoding="utf-8")
 EXTRA_SCHEMA = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
-                         for name in ("cache_schema.sql", "conversation_schema.sql"))
+                         for name in ("cache_schema.sql", "conversation_schema.sql", "table_schema.sql"))
 OBJECTS = frozenset(re.findall(r'^CREATE (?:VIRTUAL )?(?:TABLE|INDEX|TRIGGER) (?:IF NOT EXISTS )?"?([a-z_]+)',
                               SCHEMA + "\n" + INSPECTOR_SCHEMA + "\n" + EXTRA_SCHEMA, re.M)) | {"memory_index_docsize", "document_analysis"}
 SQL_TOKEN = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|:[a-zA-Z_]\w*|[a-zA-Z_]\w*")

@@ -145,7 +145,7 @@ class RuleEnforcement:
                     return self.refusal(denied or citation_denial)
                 lines = list(dict.fromkeys(quote for source in kept for quote in source.quote.split("\n\n")))
                 assessment = None
-            reply = reply.model_copy(update={"answer": "\n\n".join(lines), "evidence": assessment,
+            reply = reply.model_copy(update={"answer": "\n\n".join(lines), "blocks": [], "evidence": assessment,
                                              "answer_origin": "mixed", "verified_fact_groups": []})
             if verdict := self.denied(reply.answer, "output", "filtered_answer", requirement):
                 return self.refusal(verdict)

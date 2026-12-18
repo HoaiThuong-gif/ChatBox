@@ -280,6 +280,6 @@ def reply_in_conversation(repo: ChatRepository, ollama: ollama_service.OllamaSer
         if not warning and answer_selected is None and cached is None and (notice := extraction_warning(processed)):
             reply.search_notice = "\n".join(filter(None, (reply.search_notice, notice)))
     repo.save_exchange(snapshot, question, reply, cache_key, memory_revision=revision)
-    return SavedReply(answer=reply.answer, sources=reply.sources, cached=cached is not None,
+    return SavedReply(answer=reply.answer, blocks=reply.blocks, sources=reply.sources, cached=cached is not None,
                       search_status=reply.search_status, search_notice=reply.search_notice, evidence=reply.evidence,
                       interpreted_question=reply.interpreted_question)

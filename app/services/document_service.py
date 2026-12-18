@@ -32,7 +32,7 @@ MIN_FOCUSED_TERMS = 3
 COVERAGE_DENOMINATOR = 2
 DOCUMENT_EXTENSIONS = {".md", ".pdf", ".doc", ".docx"}
 # Tăng phiên bản khi cách đọc hoặc cách chia đoạn thay đổi.
-EXTRACTION_VERSION = "extraction-8"
+EXTRACTION_VERSION = "extraction-9"
 RETRIEVAL_VERSION = "hybrid-12-full-analysis"
 NO_EVIDENCE = "Không đủ thông tin trong tài liệu để trả lời câu hỏi này."
 CALENDAR_YEAR = re.compile(r"\b(?:nam|year) (20\d{2})\b")
@@ -205,6 +205,10 @@ def find_relevant_chunks(question: str, chunks: list[DocumentChunk],
 def answer_from_document(
     question: str, filename: str, chunks: list[DocumentChunk], ollama: OllamaService
 ) -> DocumentChatResponse:
+    if any(chunk.table_row for chunk in chunks):
+        from app.services.table_answers import table_answer
+        if table := table_answer(question, [dict(filename=filename, chunks=chunks)], []):
+            return table
     candidates = find_relevant_chunks(question, chunks)
     sources = [DocumentSource(filename=filename, excerpt=chunk.text, page=chunk.page, page_end=chunk.page_end,
                               context=chunk.context)

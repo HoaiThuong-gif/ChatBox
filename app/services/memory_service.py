@@ -33,6 +33,7 @@ from app.services.source_relevance import relevance_for
 from app.services.rules import STYLES, AppliedRules, chat_command, one_turn
 from app.services.rule_enforcement import PARTIAL_NOTICE, RuleEnforcement, allows_rule_filtering
 from app.services.semantic_cache import POLICY, SemanticCache, cacheable, partition
+from app.services.table_answers import table_answer, table_request, markdown
 from app.services.turn_intent import Request, classify, missing, previous_evidence, render
 from app.services.answer_depth import LIMITS, resolve_depth, select_depth
 from app.services.grounded_generation import generate
@@ -244,6 +245,8 @@ def grounded_answer(question: str, attachments: list[dict], matches: list[dict],
             {"chunk_id": row["chunk_id"], "reason": "school_year_scope"}
             for row in original if row["chunk_id"] not in retained
         ])
+    if table := table_answer(question, attachments, matches, repo):
+        return table
     if repo is not None and (outline := answer_outline(repo, question, attachments, matches)):
         return assess_evidence(outline, question, "supported",
                                "Các đề mục được đối chiếu nguyên văn với tài liệu đúng phạm vi.")
@@ -454,6 +457,10 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
         prior_mode = repo.latest_question_mode(conversation_id)
         scope = {"documents":[[item["document_id"], item["revision"]] for item in attachments],
                  "pins":pinned_ids or []}
+        if (request.action == "table" and any(c.table_row for doc in trusted for c in doc["chunks"])
+                and (not previous or json.loads(previous["scope_json"] or "[]") != scope)):
+            # An initial table command with a file refers to that file, not an unrelated prior turn.
+            request, previous = Request(), None
         state = dict(kind=request.kind, action=request.action, scope=scope,
                      reference_id=previous["id"] if previous else None)
         event("conversation_intent", **state, requested_mode=mode)
@@ -492,9 +499,8 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     reusable = None
                 event("conversation_reference", question=original, reusable=bool(reusable))
         else:
-            intent = interpret(repo, ollama, conversation_id, original, revision) if not (
-                attachments and full_request(original)
-            ) else None
+            direct = table_request(original) or (attachments and full_request(original))
+            intent = None if direct else interpret(repo, ollama, conversation_id, original, revision)
             if intent is not None:
                 event("context_result", question=intent.question, parts=intent.requirements,
                       clarification=intent.clarification)
@@ -568,6 +574,8 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 "presentation":3,"depth":depth,
                 "retrieval":answer_cache_key("", "", 0),
                 "attachments":[(item["document_id"],item["revision"],item["filename"]) for item in attachments]}
+        if table_request(original):
+            deps["output_format"] = "table"
         cache_partition = partition(deps)
         exact_key = answer_cache_key(effective, json.dumps([cache_partition,parts], ensure_ascii=False), revision)
         can_exact = bool(request.kind == "NEW_QUESTION" and not partial_policy and generator and embedding_model and search and "clarify" not in routes)
@@ -638,19 +646,22 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             if reusable and not partial_policy and request.action == "expand" and not reply.sources:
                 reply = reusable
             apply_search_status(reply,statuses)
-            if reply.answer_origin=="memory" and style == STYLES["bullets"]:
+            if not reply.blocks and reply.answer_origin=="memory" and style == STYLES["bullets"]:
                 reply.answer = "\n".join(line if line.startswith(("- ", "• ")) else f"• {line}"
                                           for line in reply.answer.splitlines() if line.strip())
             if can_exact and reply.answer_origin=="memory" and reply.search_status=="hybrid":
                 write_exact = exact_key
         if not cache_kind and not partial_policy:
             presentation = request
-            if request.action == "ask" and depth == "detailed":
+            if request.action == "ask" and table_request(original):
+                presentation = Request("TRANSFORM", "table")
+            elif request.action == "ask" and depth == "detailed" and not reply.blocks:
                 presentation = Request("TRANSFORM","expand")
             # Leave arithmetic, comparisons and multi-part conclusions to their verified renderers.
             plain = (len(parts)==1 and not comparison_for(effective) and not score_scopes(effective)
                      and not fee_scope(effective) and not full_request(effective))
-            if mode != "grounded" and plain and request.action in {"ask","expand","summary"}:
+            if (not reply.blocks and presentation.action != "table" and mode != "grounded"
+                    and plain and request.action in {"ask","expand","summary"}):
                 reply = generate(repo,ollama,effective,reply,depth,bullets=style==STYLES["bullets"])
             else:
                 reply = render(reply, presentation, verbatim=mode=="grounded")
@@ -677,6 +688,9 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
         if partial_policy and reply.answer_origin != "system" and (reply.answer_origin != "insufficient" or reply.sources):
             reply.answer = f"{PARTIAL_NOTICE}\n\n{reply.answer}"
             reply.answer_origin = "mixed"
+        if reply.blocks and markdown(reply.blocks) != reply.answer:
+            # Never expose pre-filter content after output rules or warning changes.
+            reply.blocks = []
         if guard.withheld or partial_policy or reply.answer_origin == "system":
             event("rule_decision", decision="block_topic_after_answer")
             evidence("rule_cache_write", status="skipped", reason="output_withheld",
@@ -847,7 +861,7 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     duplicates = guard.filenames(duplicates, "duplicate_documents")
     with repo.connect() as db:
         RuleRepository.check_revision(db, guard.policy.revision)
-    return SavedReply(answer=reply.answer, sources=reply.sources, attachments=public_attachments, cached=cached,
+    return SavedReply(answer=reply.answer, blocks=reply.blocks, sources=reply.sources, attachments=public_attachments, cached=cached,
                       read_documents=documents, search_status=reply.search_status, search_notice=reply.search_notice,
                       indexing_documents=pending, duplicate_documents=duplicates,
                       evidence=reply.evidence, clarification=reply.clarification,

@@ -8,6 +8,7 @@ from app.repositories.semantic_cache_repository import sources_live
 from app.services.conversation_context import FOLLOW_UP, SHORT_REFERENCE, folded
 from app.services.document_service import normalize_excerpt
 from app.services.developer_debug import event
+from app.services.table_answers import as_table, table_only
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ def classify(question: str) -> Request:
         value = point[1]
         return Request("FOLLOW_UP","point",int(value) if value.isdecimal() else
                        {"mot":1,"hai":2,"ba":3,"tu":4,"bon":4,"nam":5}[value])
-    if re.fullmatch(r"(?:chuyen|viet|trinh bay|ke|lap|tao|dua)(?: cau tra loi tren| lai)?(?: thanh| duoi dang)? bang", text):
+    if table_only(question):
         return Request("TRANSFORM","table")
     if re.fullmatch(r"(?:tom tat|rut gon|viet ngan|tra loi ngan gon|ngan gon)(?: hon| lai| cau tren| cau tra loi tren)*",text):
         return Request("TRANSFORM","summary")
@@ -90,6 +91,9 @@ def sections(quotes):
 def render(reply, request, *, verbatim=False):
     if reply.answer_origin != "memory":
         return reply
+    if reply.blocks and (not verbatim or any(b["type"] == "table" for b in reply.blocks)):
+        return reply
+    reply.blocks = []
     quotes = lines(reply)
     if not quotes:
         if verbatim or request.action != "ask":
@@ -108,8 +112,7 @@ def render(reply, request, *, verbatim=False):
                 reply.answer += "\nPhạm vi thời gian được nêu: “" + period[0] + "”."
             reply.answer += "\n\n" + location(reply)
     elif action == "table":
-        reply.answer = "STT | Nội dung theo tài liệu\n--- | ---\n" + "\n".join(
-            f"{n} | " + item.replace("\n"," ") for n,item in enumerate(items,1))
+        as_table(reply, items)
     elif action == "source":
         reply.answer = location(reply)
     elif action == "summary":

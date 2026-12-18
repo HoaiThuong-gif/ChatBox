@@ -346,7 +346,8 @@ class MemoryRepository:
             if (current["revision"], current["processing_key"]) != (attachment["revision"], attachment["processing_key"]):
                 raise RepositoryError("Tệp đã đổi trong lúc xử lý. Hãy gửi lại.", 409)
 
-    def learn_items(self, db, conversation_id: int | None, items: list[dict], *, refresh: bool = False) -> int:
+    def learn_items(self, db, conversation_id: int | None, items: list[dict], *, refresh: bool = False,
+                    invalidate_all: bool = True) -> int:
         added = 0
         changed = False
         for item in items:
@@ -384,7 +385,7 @@ class MemoryRepository:
                   position if key else None) for position, (chunk, terms) in enumerate(item["chunks"])],
             )
             changed = True
-        if changed:
+        if changed and invalidate_all:
             self.invalidate(db)
         return added
 
