@@ -34,6 +34,8 @@ from app.services.rules import STYLES, AppliedRules, chat_command, one_turn
 from app.services.rule_enforcement import PARTIAL_NOTICE, RuleEnforcement, allows_rule_filtering
 from app.services.semantic_cache import POLICY, SemanticCache, cacheable, partition
 from app.services.turn_intent import Request, classify, missing, previous_evidence, render
+from app.services.answer_depth import LIMITS, resolve_depth, select_depth
+from app.services.grounded_generation import generate
 from app.services.developer_debug import enabled as debug_enabled, event, evidence, evidence_source, link_requirement_sources
 from app.services.evidence_facts import identifier_keys
 from app.services.scoped_scores import answer_scoped_scores, score_scopes
@@ -139,7 +141,7 @@ def memory_entry(source: str, kind: str, signature: str, chunks: list[DocumentCh
 
 
 def match_sources(question: str, attachments: list[dict], saved: list[dict],
-                  *, hybrid: bool = False) -> list[DocumentSource]:
+                  *, hybrid: bool = False, limit: int = MAX_CANDIDATES) -> list[DocumentSource]:
     source_by_chunk = {}
     semantic_order = []
     for item in attachments:
@@ -178,17 +180,17 @@ def match_sources(question: str, attachments: list[dict], saved: list[dict],
                     {"chunk_id": source.chunk_id, "reason": "deduplication", "retained_chunk_id": retained.chunk_id}
                 ])
         candidates = list(by_excerpt.values())
-        shortlist = candidates[:MAX_CANDIDATES]
+        shortlist = candidates[:limit]
         attachment_ids = {item["document_id"] for item in attachments}
         # Salvage an explicitly attached source only if fusion left it outside the shortlist.
         existing = candidates if any(source.document_id in attachment_ids for source in shortlist) else shortlist
-        direct = [source_by_chunk[chunk] for chunk in find_relevant_chunks(question, attachment_chunks, limit=MAX_CANDIDATES)
+        direct = [source_by_chunk[chunk] for chunk in find_relevant_chunks(question, attachment_chunks, limit=limit)
                   if source_by_chunk[chunk] not in existing]
-        selected = [*shortlist, *direct][:EVIDENCE_BATCH_SIZE]
+        selected = [*shortlist, *direct][:max(limit,EVIDENCE_BATCH_SIZE)]
         if debug_enabled():
             evidence("shortlist_decision", candidates=[
                 {"chunk_id": source.chunk_id, "reason": "shortlist_limit"}
-                for source in candidates[MAX_CANDIDATES:] if source not in selected
+                for source in candidates[limit:] if source not in selected
             ])
         return selected
     else:
@@ -215,7 +217,7 @@ def match_sources(question: str, attachments: list[dict], saved: list[dict],
                 dict(evidence_source(source), reason="keyword_source_group_limit") for source in extra
             ])
         return list(primary.values())
-    limit = EVIDENCE_BATCH_SIZE if len(primary) > 1 else MAX_CANDIDATES
+    limit = max(limit,EVIDENCE_BATCH_SIZE) if len(primary) > 1 else limit
     ordered = [*primary.values(), *extra]
     if debug_enabled():
         evidence("shortlist_decision", candidates=[
@@ -231,7 +233,7 @@ def matches_year(question: str, *texts: str) -> bool:
 
 def grounded_answer(question: str, attachments: list[dict], matches: list[dict],
                     ollama: OllamaService, recall=None, *, hybrid: bool = False,
-                    repo: ChatRepository | None = None) -> DocumentChatResponse:
+                    repo: ChatRepository | None = None, depth: str = "normal") -> DocumentChatResponse:
     attachments = [item for item in attachments if matches_year(question, item["filename"], item["heading"])]
     original = matches
     matches = [item for item in matches if matches_year(question, item["source"], item.get("heading") or "",
@@ -259,7 +261,8 @@ def grounded_answer(question: str, attachments: list[dict], matches: list[dict],
             subquestion = plan.requirement(side) if any(plan.attributes) else f"{plan.metric} cua {entity} la gi?"
             saved = recall(subquestion) if recall else matches
             saved = [row for row in saved if matches_year(question, row["source"], row.get("heading") or "", row["text"])]
-            candidates = scoped_candidates(plan, side, match_sources(subquestion, attachments, saved, hybrid=hybrid))
+            ranked = match_sources(subquestion,attachments,saved,hybrid=hybrid,limit=LIMITS[depth])
+            candidates = scoped_candidates(plan,side,select_depth(repo,subquestion,ranked,attachments,depth))
             result = numeric_evidence(candidates, currency=bool(plan.attributes[side])) if plan.operation != "collect" else None
             if result is None or (result.answer == NO_EVIDENCE and plan.operation in {"compare", "difference"}
                                   and not any(plan.attributes)):
@@ -268,7 +271,8 @@ def grounded_answer(question: str, attachments: list[dict], matches: list[dict],
         return combine_evidence(plan, results)
     if attachments and full_request(question):
         return full_answer(repo, question, attachments, ollama)
-    shortlist = match_sources(question, attachments, matches, hybrid=hybrid)
+    ranked = match_sources(question,attachments,matches,hybrid=hybrid,limit=LIMITS[depth])
+    shortlist = select_depth(repo,question,ranked,attachments,depth)
     if scope := fee_scope(question):
         candidates = fee_candidates(*scope, shortlist)
         reply = numeric_evidence(candidates, currency=True)
@@ -331,7 +335,7 @@ def document_answer(question: str, attachment: dict, ollama: OllamaService,
 
 def answer_requirements(repo: ChatRepository, question: str, attachments: list[dict], ollama: OllamaService,
                         recall, statuses: list[dict], requirements: list[str] | None = None, *,
-                        routes: list[str] | None = None) -> DocumentChatResponse:
+                        routes: list[str] | None = None, depth: str = "normal") -> DocumentChatResponse:
     parts = requirements or evidence_questions(question)
     if debug_enabled():
         event("evidence_input", parts=parts, documents=[
@@ -349,7 +353,7 @@ def answer_requirements(repo: ChatRepository, question: str, attachments: list[d
         event("requirement_retrieval", requirement=part, candidates=len(matches))
         hybrid = bool(statuses) and statuses[-1]["mode"] != "keyword"
         version = statuses[-1]["model_version"] if hybrid else None
-        answer = grounded_answer(part, attachments, matches, ollama, recall, hybrid=hybrid, repo=repo)
+        answer = grounded_answer(part, attachments, matches, ollama, recall, hybrid=hybrid, repo=repo,depth=depth)
         anchors = shared_scope_terms(part) if len(parts) > 1 else None
         if anchors and answer.evidence and answer.evidence.status == "sufficient" and all(
             source.quote for source in answer.sources
@@ -428,7 +432,7 @@ def identify_sources(repo: ChatRepository, sources: list[DocumentSource], attach
 def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                        conversation_id: int, question: str, mode: str, attachments: list[dict],
                        warnings: list[str], semantic: SemanticSearch | None, cache: SemanticCache | None = None,
-                       pinned_ids: list[int] | None = None
+                       pinned_ids: list[int] | None = None, requested_depth: str | None = None
                        ) -> tuple[DocumentChatResponse, bool, list[dict], RuleEnforcement]:
     trusted = [item for item in attachments if not item["review_reason"]]
     repo = memory.chat
@@ -556,10 +560,12 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
             request.kind == "NEW_QUESTION" and cache and search and not warnings and cacheable(effective)
         ) else (None, None)
         style = style_override or rules.style
+        depth = resolve_depth(request,requested_depth,style_override,style)
         deps = {"owner": getattr(repo, "user_id", None),
                 "conversation_id":conversation_id,"memory_revision":revision,"rule_revision":rules.revision,
                 "generation":search["generation"] if search else None,"embedding_model":embedding_model,
-                "generation_model":generator,"mode":mode,"routes":routes,"style":style,"policy":POLICY,"presentation":2,
+                "generation_model":generator,"mode":mode,"routes":routes,"style":style,"policy":POLICY,
+                "presentation":3,"depth":depth,
                 "retrieval":answer_cache_key("", "", 0),
                 "attachments":[(item["document_id"],item["revision"],item["filename"]) for item in attachments]}
         cache_partition = partition(deps)
@@ -628,23 +634,26 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                     evidence("keyword", count=len(rows), candidates=trace_candidates(rows, "keyword_rank"))
                 return rows
 
-            reply = answer_requirements(repo,effective,trusted,ollama,recall,statuses,parts,routes=routes)
+            reply = answer_requirements(repo,effective,trusted,ollama,recall,statuses,parts,routes=routes,depth=depth)
             if reusable and not partial_policy and request.action == "expand" and not reply.sources:
                 reply = reusable
             apply_search_status(reply,statuses)
-            rag_ms = (perf_counter() - rag_start) * 1000
             if reply.answer_origin=="memory" and style == STYLES["bullets"]:
                 reply.answer = "\n".join(line if line.startswith(("- ", "• ")) else f"• {line}"
                                           for line in reply.answer.splitlines() if line.strip())
-            if warnings:
-                reply.answer += "\n\nCảnh báo xử lý tài liệu.\n" + "\n".join(warnings)
             if can_exact and reply.answer_origin=="memory" and reply.search_status=="hybrid":
                 write_exact = exact_key
         if not cache_kind and not partial_policy:
             presentation = request
-            if request.action == "ask" and style == STYLES["detailed"]:
+            if request.action == "ask" and depth == "detailed":
                 presentation = Request("TRANSFORM","expand")
-            reply = render(reply, presentation, verbatim=mode=="grounded")
+            # Leave arithmetic, comparisons and multi-part conclusions to their verified renderers.
+            plain = (len(parts)==1 and not comparison_for(effective) and not score_scopes(effective)
+                     and not fee_scope(effective) and not full_request(effective))
+            if mode != "grounded" and plain and request.action in {"ask","expand","summary"}:
+                reply = generate(repo,ollama,effective,reply,depth,bullets=style==STYLES["bullets"])
+            else:
+                reply = render(reply, presentation, verbatim=mode=="grounded")
             if reply.answer == NO_EVIDENCE:
                 reason = "no_verified_evidence"
                 if attachments and not trusted:
@@ -659,6 +668,10 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
                 else:
                     reply.answer = "Chưa tìm thấy bằng chứng trả lời câu hỏi này trong " + ("tài liệu đã chọn." if attachments else "Memory.")
                 event("insufficient_evidence", reason=reason)
+        if write_exact:
+            rag_ms = (perf_counter() - rag_start) * 1000
+        if warnings:
+            reply.answer += "\n\nCảnh báo xử lý tài liệu.\n" + "\n".join(warnings)
         reply.interpreted_question = effective if effective != question and not partial_policy else None
         reply = guard.output(reply, allow_partial=allows_rule_filtering(effective) or len(parts) > 1)
         if partial_policy and reply.answer_origin != "system" and (reply.answer_origin != "insufficient" or reply.sources):
@@ -709,7 +722,7 @@ def save_grounded_turn(memory: MemoryRepository, ollama: OllamaService,
 def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int, question: str,
               mode: str, uploads: Iterable[tuple[str, bytes]], document_ids: list[int],
               *, semantic: SemanticSearch | None = None, cache: SemanticCache | None = None,
-              local_configuration: bool = False, file_only: bool = False) -> SavedReply:
+              local_configuration: bool = False, file_only: bool = False, depth: str | None = None) -> SavedReply:
     context = repo.get_chat_context(conversation_id)
     memory = MemoryRepository(repo)
     control = chat_command(RuleRepository(repo),ollama,conversation_id,question,allowed=local_configuration,
@@ -798,7 +811,7 @@ def send_turn(repo: ChatRepository, ollama: OllamaService, conversation_id: int,
     grounded = not (wants_learn or learned or wants_read)
     if grounded:
         reply, cached, public_attachments, guard = save_grounded_turn(memory, ollama, conversation_id, question, mode,
-                                                              attachments, warnings, semantic,cache,pinned)
+                                                              attachments, warnings, semantic,cache,pinned,depth)
     else:
         policy = AppliedRules(*RuleRepository(repo).snapshot(conversation_id))
         policy.snapshot_trace()

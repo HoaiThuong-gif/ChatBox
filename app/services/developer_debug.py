@@ -60,6 +60,9 @@ def event(stage: str, **data) -> None:
         return
     if stage == "evidence_rejected":
         evidence("verification_decision", **data)
+    if stage == "grounded_generation" and len(current["events"]) >= EVENT_LIMIT:
+        current["events"].pop()
+        current["events_truncated"] = True
     if len(current["events"]) < EVENT_LIMIT:
         current["events"].append({"stage": stage, **bounded(data, lambda: current.update(events_truncated=True))})
     else:

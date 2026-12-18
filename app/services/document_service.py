@@ -246,7 +246,22 @@ def answer_from_sources(
     multi_part = re.search(r"\b(va|and|both|compare|versus|doi chieu|so sanh|lan luot|tong hop|khac|chenh)\b",
                            " ".join(normalized_words(question)))
     if len(candidates) > EVIDENCE_BATCH_SIZE:
-        return add_missing_sources(question, groups, ollama) or verify_direct_duration(question, candidates) or insufficient
+        batches = [candidates[i:i+EVIDENCE_BATCH_SIZE] for i in range(0,len(candidates),EVIDENCE_BATCH_SIZE)]
+        verified = [result for batch in batches if (result := verify_evidence(
+            question, batch, ollama, with_context=True, attempt="depth_batch"))]
+        if not verified:
+            return verify_direct_duration(question, candidates) or insufficient
+        for result in verified:
+            if result.evidence.status != "sufficient":
+                return result
+        sources = [s for result in verified for s in result.sources]
+        conflicts = conflicting_quantities(sources,candidates) or conflicting_polarities(sources,candidates)
+        if conflicts:
+            return assess_evidence(DocumentChatResponse(answer="Các nguồn nêu thông tin mâu thuẫn.",
+                sources=conflicts),question,"conflict","Cần kiểm tra các đoạn ở nhiều lô.")
+        quotes = dict.fromkeys(line for result in verified for line in result.answer.split("\n\n"))
+        return assess_evidence(DocumentChatResponse(answer="\n\n".join(quotes),sources=sources),
+                               question,"supported","Đã đối chiếu các trích dẫn theo từng lô.")
 
     checked = verify_evidence(question, candidates, ollama, with_context=True)
     if checked is None and len(candidates) > 1:

@@ -135,13 +135,13 @@ function appendMessage(role, content, sources = [], files = [], cached = false, 
         sourcePanel.append(findings);
         message.append(sourcePanel);
     }
-    for (const source of sources) {
+    for (const [index, source] of sources.entries()) {
         const details = element("details", "", "source");
         details.open = !status.evidence;
         const page = source.page ? ` · ${pageLabel(source)}` : "";
         const origin = source.memory_id ? "Memory" : "Nguồn";
         const revision = source.document_revision ? ` · Bản ${source.document_revision}` : "";
-        details.append(element("summary", `${origin} · ${source.filename}${page}${revision}`),
+        details.append(element("summary", `[${index+1}] ${origin} · ${source.filename}${page}${revision}`),
             element("p", source.quote || source.excerpt));
         sourcePanel.append(details);
     }
@@ -187,7 +187,7 @@ function syncControls() {
     memoryButton.disabled = busy;
     rulesButton.disabled = busy;
     for (const selector of ["#rename-conversation", "#delete-conversation", "#attach-file", "#question",
-        "#answer-mode", "#send-button"]) {
+        "#answer-mode", "#answer-depth", "#send-button"]) {
         $(selector).disabled = busy || !active || Boolean(pending);
     }
     for (const button of document.querySelectorAll("#conversation-list button, #pending-files button, #pinned-files button, #memory-view button, #rules-view button")) {
@@ -343,6 +343,8 @@ form.addEventListener("submit", async (event) => {
     const formData = new FormData();
     formData.set("question", question);
     formData.set("mode", modeInput.value);
+    const depth = $("#answer-depth");
+    if (depth.value !== "normal" || depth.dataset.changed) formData.set("depth", depth.value);
     for (const file of attachments) {
         if (file.local) formData.append("files", file.local);
         else formData.append("document_ids", file.document_id);
@@ -395,6 +397,7 @@ documentInput.addEventListener("change", () => {
 });
 $("#menu-toggle").addEventListener("click", () => toggleSidebar(!document.body.hasAttribute("data-sidebar-open")));
 $("#sidebar-backdrop").addEventListener("click", () => toggleSidebar(false));
+$("#answer-depth").addEventListener("change", event => { event.target.dataset.changed = "1"; });
 newButton.addEventListener("click", () => runAction(createConversation));
 
 $("#rename-conversation").addEventListener("click", () => {
@@ -1319,6 +1322,12 @@ function renderEvidenceTrace(container, turn) {
     const overview = element("section", "", "evidence-trace-overview");
     const intent = turn.debug.events?.find(row => row.stage === "conversation_intent");
     if (intent) overview.append(element("p", `Ý định: ${intent.kind} · ${intent.action} · ${intent.requested_mode}`, "turn-intent"));
+    for (const row of turn.debug.events ?? []) {
+        if (row.stage === "answer_depth") overview.append(element("p",
+            `Độ chi tiết: ${row.depth} · ${row.selected}/${row.limit} đoạn · ${row.adjacent} đoạn liền kề`));
+        if (row.stage === "grounded_generation") overview.append(element("p",
+            `Diễn giải: ${row.status} · ${row.reason} · ${row.depth}`, "generation-decision"));
+    }
     overview.append(element("h3", "Evidence Selection Trace"), element("p", turn.question ?? unavailable),
         element("p", `Chuẩn hóa: ${routing?.normalized_question ?? unavailable}`),
         element("p", `Truy vấn hiệu lực: ${routing?.effective_question ?? unavailable}`),

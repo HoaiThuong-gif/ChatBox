@@ -313,6 +313,7 @@ def create_turn(
     cache: Cache,
     question: Annotated[str, Form(max_length=1500)] = "",
     mode: Annotated[Literal["auto", "normal", "grounded"], Form()] = "auto",
+    depth: Annotated[Literal["short", "normal", "detailed"] | None, Form()] = None,
     files: Annotated[list[UploadFile] | None, File()] = None,
     document_ids: Annotated[list[int] | None, Form()] = None,
 ) -> SavedReply:
@@ -325,7 +326,7 @@ def create_turn(
         uploads = (read_upload(file) for file in files) if files else []
         reply = send_turn(repo, ollama, conversation_id, question or "Đọc tài liệu đính kèm.", mode, uploads,
                           document_ids, semantic=semantic,cache=cache,local_configuration=local_configuration(request),
-                          file_only=not question)
+                          file_only=not question,depth=depth)
         if uploads or document_ids or reply.answer_origin=="system":
             snapshots.wake.set()
         return reply
