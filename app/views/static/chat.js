@@ -405,6 +405,12 @@ async function createConversation() {
     await openConversation(item.id);
 }
 
+questionInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && !questionInput.disabled) form.requestSubmit();
+});
+
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const question = questionInput.value.trim();
